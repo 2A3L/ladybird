@@ -275,6 +275,33 @@ TEST_CASE(missing_cache_key_can_gain_and_lose_variants)
     EXPECT(!state.index.find_entry(cache_key, *second_request_headers).has_value());
 }
 
+TEST_CASE(insertion_visible_after_saturating_miss_cache)
+{
+    auto state = create_cache_index();
+    auto request_headers = HTTP::HeaderList::create();
+    auto response_headers = HTTP::HeaderList::create({ { "Cache-Control"sv, "max-age=60"sv } });
+
+    for (unsigned value = 0; value < 256; ++value) {
+        auto miss = key(static_cast<u8>(value));
+        miss.bytes[0] = static_cast<u8>(value);
+        EXPECT(!state.index.find_entry(miss, *request_headers).has_value());
+    }
+
+    auto first_overflow = key(0);
+    first_overflow.bytes[1] = 1;
+    EXPECT(!state.index.find_entry(first_overflow, *request_headers).has_value());
+    auto cache_key = first_overflow;
+    cache_key.bytes[1] = 2;
+    EXPECT(!state.index.find_entry(cache_key, *request_headers).has_value());
+
+    auto vary_key = HTTP::create_vary_key(*request_headers, *response_headers).value();
+    auto now = UnixDateTime::now();
+    TRY_OR_FAIL(state.index.create_entry(cache_key, vary_key, "https://example.com"_string, request_headers, response_headers, 10, now, now));
+    auto entry = state.index.find_entry(cache_key, *request_headers);
+    VERIFY(entry.has_value());
+    EXPECT_EQ(entry->data_size, 10u);
+}
+
 TEST_CASE(variants_per_cache_key_are_limited)
 {
     auto state = create_cache_index();

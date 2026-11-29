@@ -7,6 +7,7 @@
 #include <AK/Array.h>
 #include <AK/Checked.h>
 #include <AK/Debug.h>
+#include <AK/HashFunctions.h>
 #include <AK/NumericLimits.h>
 #include <AK/StdLibExtras.h>
 #include <AK/StringBuilder.h>
@@ -21,6 +22,7 @@ namespace HTTP {
 
 static constexpr u32 INDEX_SCHEMA_BASELINE_VERSION = 5u;
 static constexpr size_t MAXIMUM_MISSING_CACHE_KEYS = 256;
+static constexpr u32 MISSING_CACHE_KEY_ADMISSION_WINDOW = 4;
 
 static ReadonlyBytes encode_cache_key_for_database(CacheDigest const& key)
 {
@@ -330,7 +332,7 @@ ErrorOr<void> CacheIndex::create_entry(CacheDigest const& cache_key, CacheDigest
         return result.release_error();
     }
 
-    // If the lookup failed, leave the key uncached so the next read also loads any other variants.
+    // A failed lookup or an unremembered miss leaves the key uncached so the next read loads all variants.
     if (entries.has_value()) {
         auto existing_entry_index = entries->find_first_index_if([&](auto const& existing_entry) {
             return existing_entry.vary_key == vary_key;
@@ -439,6 +441,7 @@ void CacheIndex::remove_entries_accessed_since(UnixDateTime since, OnEntryRemove
 
         m_entries.clear();
         m_missing_cache_keys.clear();
+        m_missing_cache_admission_position = 0;
         m_total_estimated_size = 0;
         if (on_total_estimated_size_change)
             on_total_estimated_size_change();
@@ -616,8 +619,14 @@ Optional<Vector<CacheIndex::Entry>&> CacheIndex::entries_for_cache_key(CacheDige
         return m_entries.ensure(cache_key, [&] { return move(entries); });
 
     if (!saw_row) {
-        if (m_missing_cache_keys.size() == MAXIMUM_MISSING_CACHE_KEYS)
+        if (m_missing_cache_keys.size() == MAXIMUM_MISSING_CACHE_KEYS) {
+            // Vary the sampled position to avoid synchronizing with repeated request patterns.
+            auto position = m_missing_cache_admission_position++;
+            auto window = position / MISSING_CACHE_KEY_ADMISSION_WINDOW;
+            if (position % MISSING_CACHE_KEY_ADMISSION_WINDOW != u32_hash(window) % MISSING_CACHE_KEY_ADMISSION_WINDOW)
+                return {};
             (void)m_missing_cache_keys.take_first();
+        }
         m_missing_cache_keys.set(cache_key);
     }
     return {};

@@ -106,6 +106,7 @@ private:
 
     HashMap<CacheDigest, Vector<Entry>> m_entries;
     OrderedHashTable<CacheDigest> m_missing_cache_keys;
+    u32 m_missing_cache_admission_position { 0 };
 
     Limits m_limits;
     i64 m_total_estimated_size { 0 };
