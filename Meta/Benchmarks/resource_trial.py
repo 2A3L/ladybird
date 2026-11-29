@@ -140,23 +140,74 @@ def wait_for(test, seconds, message):
 
 
 def verify_display(service_group):
-    display = os.environ["DISPLAY"].encode()
+    display = os.environ.get("DISPLAY", "")
     if (
-        os.environ.get("WAYLAND_DISPLAY")
+        not re.fullmatch(r":[0-9]+", display)
+        or os.environ.get("WAYLAND_DISPLAY")
         or os.environ.get("WAYLAND_SOCKET")
-        or not Path(os.environ["XAUTHORITY"]).is_file()
+        or not Path(os.environ.get("XAUTHORITY", "")).is_file()
     ):
         raise RuntimeError("Expected a private X11 display")
-    pids = (service_group / "cgroup.procs").read_text().split()
-    if str(os.getpid()) in pids:
+
+    socket_path = f"/tmp/.X11-unix/X{display[1:]}"
+    display_arg = display.encode()
+
+    def display_owner():
+        pids = (service_group / "cgroup.procs").read_text().split()
+        if str(os.getpid()) not in pids:
+            return None
+        sockets = set()
+        for line in Path("/proc/net/unix").read_text().splitlines():
+            fields = line.split(maxsplit=7)
+            if (
+                len(fields) == 8
+                and fields[-1] in (socket_path, "@" + socket_path)
+                and fields[4:6] == ["0001", "01"]
+                and int(fields[3], 16) & 0x10000
+            ):
+                sockets.add(f"socket:[{fields[6]}]")
+        if not sockets:
+            return None
         for pid in pids:
             process = Path("/proc") / pid
-            with contextlib.suppress(FileNotFoundError):
-                if (process / "comm").read_text().strip() == "Xvfb" and display in (
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+                if (process / "comm").read_text().strip() != "Xvfb" or display_arg not in (
                     process / "cmdline"
                 ).read_bytes().split(b"\0"):
-                    return
-    raise RuntimeError("The trial and its Xvfb display must share the bounded service cgroup")
+                    continue
+                owned = set()
+                for fd in (process / "fd").iterdir():
+                    with contextlib.suppress(FileNotFoundError):
+                        owned.add(str(fd.readlink()))
+                if sockets <= owned:
+                    return pid, sockets
+        return None
+
+    def can_connect():
+        owner = display_owner()
+        if owner is None:
+            return False
+        try:
+            probe = subprocess.run(["xdotool", "getdisplaygeometry"], capture_output=True, timeout=0.5)
+        except subprocess.TimeoutExpired:
+            return False
+        return probe.returncode == 0 and display_owner() == owner
+
+    wait_for(can_connect, 3, "Xvfb did not become ready in the bounded service cgroup")
+
+
+def xvfb_arguments():
+    arguments = ["xvfb-run", "-a", "-s", "-screen 0 1440x900x24 -nolisten tcp"]
+    try:
+        help_text = subprocess.run(
+            ["xvfb-run", "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=2
+        ).stdout
+    except subprocess.TimeoutExpired:
+        return arguments
+    # verify_display checks the actual X11 connection before launching a browser.
+    if re.search(r"^\s*-w[\s,]", help_text, re.MULTILINE):
+        arguments.extend(["-w", "0"])
+    return arguments
 
 
 def browser_arguments(browser, directory):
@@ -300,7 +351,6 @@ def browser_run(args):
         raise RuntimeError("Service is outside the trial slice")
     for group in (parent, service):
         verify_limits(group)
-    verify_display(service)
     browser, executable, _ = browser_config(args.config, args.variant)
     trial = Trial(token, args.scenario, args.tabs)
     unit = token + "browser.scope"
@@ -344,6 +394,7 @@ def browser_run(args):
                 *browser_arguments(browser, directory),
                 *urls,
             ]
+            verify_display(service)
             process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
             try:
                 measure(trial, group, process, browser, trace)
@@ -397,10 +448,7 @@ def supervise(args, lock):
                 "QT_QPA_PLATFORM=xcb",
                 "QT_SCALE_FACTOR=1",
                 "QT_AUTO_SCREEN_SCALE_FACTOR=0",
-                "xvfb-run",
-                "-a",
-                "-s",
-                "-screen 0 1440x900x24 -nolisten tcp",
+                *xvfb_arguments(),
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--config",

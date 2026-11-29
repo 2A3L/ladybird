@@ -4,6 +4,8 @@ Compare two installed browsers, or repeat one build under two labels to measure 
 
 The host needs Python 3.9 or later, Linux cgroup v2 with CPU, memory, swap and PSI accounting, a systemd user manager, GNU `timeout`, `Xvfb`, `xvfb-run`, `xauth` and `xdotool`. Each trial verifies its private 1440 × 900 Xvfb display and CPU and memory limits. A systemd service and the browser's scope share a slice capped at two CPUs and 2 GiB. The service has a 58-second runtime limit. Browser samples cover its scope, including its child processes. The HTTP server and display server run in the sibling service.
 
+Before starting a browser, the trial checks that the X11 listening sockets belong to its own Xvfb and that the display responds to an X11 query. This requires reading the service's Xvfb file descriptors in `/proc`. When `xvfb-run` advertises a wait option, the trial sets that delay to zero and waits for the readiness check instead.
+
 Save a configuration file such as `browsers.json`. Paths may be absolute or relative to that file. Include the helpers and libraries relevant to the change in `fingerprint`. When the executable is a shell launcher, list the native browser executable it starts. A package upgrade can also change shared libraries and helper processes independently of the launcher. For example, a Firefox installation might use `/usr/bin/firefox` as the launcher and require both `/usr/lib/firefox/firefox` and `/usr/lib/firefox/libxul.so` in `fingerprint`. Check these paths against your installation. The controller always hashes the launcher, fixture, configuration, and executables. Browser presets are `Ladybird`, `Firefox`, `Chromium`, `Chrome`, `Edge` and `Vivaldi`.
 
 ```json
