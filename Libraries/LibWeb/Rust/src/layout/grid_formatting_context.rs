@@ -743,6 +743,38 @@ fn place_items_in_row_flow(
     //
     // https://drafts.csswg.org/css-grid/#auto-placement-algo
     // 8.5. Grid Item Placement Algorithm
+    if !dense && explicit_column_count > 0 {
+        let row_count = explicit_row_count.max(items.len().div_ceil(explicit_column_count));
+        let auto = ResolvedAxisPlacement { start: None, span: 1 };
+        let order = items.first().map_or(0, |item| item.order);
+        if explicit_column_count <= i32::MAX as usize
+            && row_count <= i32::MAX as usize
+            && items
+                .iter()
+                .all(|item| item.order == order && item.row == auto && item.column == auto)
+        {
+            // Steps 1–3 leave the grid empty and its width unchanged. With equal order and unit spans, step 4
+            // fills each row in input order without leaving gaps to track.
+            let mut output = Vec::with_capacity(items.len());
+            for (row, row_items) in items.chunks(explicit_column_count).enumerate() {
+                output.extend(row_items.iter().enumerate().map(|(column, item)| PlacedItem {
+                    id: item.id,
+                    row: row as i32,
+                    row_span: 1,
+                    column: column as i32,
+                    column_span: 1,
+                }));
+            }
+            return PlacementResult {
+                items: output,
+                column_count: explicit_column_count,
+                row_count,
+                explicit_column_start: 0,
+                explicit_row_start: 0,
+            };
+        }
+    }
+
     let mut ordered_indices = (0..items.len()).collect::<Vec<_>>();
     ordered_indices.sort_by_key(|index| (items[*index].order, *index));
 
