@@ -989,7 +989,7 @@ impl StringPrototype {
         let string = string.utf16_string();
         let string_view = Utf16View::of_string(&string);
 
-        checked_js_string_length_product(
+        let length = checked_js_string_length_product(
             vm,
             string_view.length_in_code_units(),
             count,
@@ -997,6 +997,12 @@ impl StringPrototype {
         )?;
 
         // 6. Return the String value that is made from n copies of S appended together.
+        if let Utf16View::Ascii(units) | Utf16View::Latin1(units) = string_view {
+            let pieces = std::iter::repeat_n(units, count);
+            let result = Utf16String::from_latin1_concatenation(length, string_view.is_ascii(), pieces);
+            return Ok(string_value(vm, result));
+        }
+
         let mut builder = Utf16StringBuilder::new();
         builder.append_repeated(string_view, count);
         Ok(string_value(vm, builder.to_utf16_string()))

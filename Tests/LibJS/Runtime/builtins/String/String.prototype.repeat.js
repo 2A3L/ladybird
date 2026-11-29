@@ -44,4 +44,32 @@ test("UTF-16", () => {
     expect("😀".repeat(0)).toBe("");
     expect("😀".repeat(1)).toBe("😀");
     expect("😀".repeat(10)).toBe("😀😀😀😀😀😀😀😀😀😀");
+    expect("\uD800a".repeat(3)).toBe("\uD800a\uD800a\uD800a");
+});
+
+test("preserves ASCII and Latin-1 code units across repetition", () => {
+    const source = "This local document has repeated sections, text and links. ";
+    expect(source.repeat(5)).toBe(source + source + source + source + source);
+    expect("abc".repeat(2)).toBe("abcabc");
+    expect("abc".repeat(3)).toBe("abcabcabc");
+    expect("café\0ÿ".repeat(3)).toBe("café\0ÿcafé\0ÿcafé\0ÿ");
+    expect("éabc".slice(1).repeat(3)).toBe("abcabcabc");
+});
+
+test("converts the receiver before the count", () => {
+    const order = [];
+    const receiver = {
+        toString() {
+            order.push("receiver");
+            return "é";
+        },
+    };
+    const count = {
+        valueOf() {
+            order.push("count");
+            return 2;
+        },
+    };
+    expect(String.prototype.repeat.call(receiver, count)).toBe("éé");
+    expect(order).toEqual(["receiver", "count"]);
 });
