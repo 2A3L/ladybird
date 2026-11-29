@@ -93,6 +93,8 @@ public:
     Requests::CacheSizes estimate_storage_size_accessed_since(UnixDateTime since) const;
 
     void clone_from(StorageJar const&);
+    // Consume a detached snapshot without replacing this jar's identity.
+    void take_transient_storage_from(NonnullOwnPtr<StorageJar>);
 
 private:
     struct Statements {

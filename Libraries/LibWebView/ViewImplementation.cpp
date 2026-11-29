@@ -4839,7 +4839,7 @@ void ViewImplementation::restore_state_of_discarded_tab(u64 discarded_tab_state_
     auto state = discarded_tab_states().take(discarded_tab_state_id);
     if (!state.has_value())
         return;
-    traversable().session_storage().clone_from(*state->session_storage);
+    traversable().session_storage().take_transient_storage_from(move(state->session_storage));
     set_page_mute_state(state->mute_state);
 }
 
