@@ -4113,6 +4113,10 @@ impl<'pass> GridFormattingContext<'pass> {
     }
 
     fn run_track_sizing(&mut self, axis: Axis) {
+        self.run_track_sizing_with_deferred_item_metrics(axis, false);
+    }
+
+    fn run_track_sizing_with_deferred_item_metrics(&mut self, axis: Axis, item_metrics_deferred: bool) {
         let available = self.axis_available(axis);
         // With no content-dependent tracks, the later sizing steps only need the available space and track sizes.
         let mut contributions = if self
@@ -4120,6 +4124,9 @@ impl<'pass> GridFormattingContext<'pass> {
             .iter()
             .any(|track| track.uses_item_contributions(available))
         {
+            if item_metrics_deferred {
+                self.resolve_item_metrics(axis);
+            }
             self.measure_track_sizing_contributions_ahead(axis);
             self.item_contributions_to_track_sizing(axis)
         } else {
@@ -6006,10 +6013,18 @@ impl<'pass> GridFormattingContext<'pass> {
             self.run_grid_lanes_track_sizing_and_placement(lanes);
             return grid_style;
         }
-        // Do the first pass of resolving grid items box metrics to compute values that are independent of a track
-        // width
-        self.resolve_item_metrics(Axis::Column);
-        self.run_track_sizing(Axis::Column);
+        // With a definite inline size and no maximum to measure, only item contributions need the
+        // preliminary horizontal box metrics. The final metrics always use the sized columns below.
+        let may_defer_column_metrics = row_measurements_take_item_runs
+            && self.run.mode.builds_fragments()
+            && matches!(self.axis_available(Axis::Column), AvailableSize::Definite(_))
+            && self.container_style.unresolved_max_width().is_none()
+            && !self.container_is_subgridded(Axis::Column)
+            && !self.container_is_subgridded(Axis::Row);
+        if !may_defer_column_metrics {
+            self.resolve_item_metrics(Axis::Column);
+        }
+        self.run_track_sizing_with_deferred_item_metrics(Axis::Column, may_defer_column_metrics);
         // Do the second pass of resolving box metrics to compute values that depend on a track width
         self.resolve_item_metrics(Axis::Column);
         // Once the sizes of column tracks, which determine the widths of the grid areas forming the containing
