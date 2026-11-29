@@ -93,6 +93,7 @@ public:
 
     // A process goes on without pages for as long as it runs a shared worker, as the worker's owners can be anywhere.
     bool hosts_shared_worker(WebContentClient const&) const;
+    bool has_shared_worker_that_would_outlive_tab(WebContentClient const&, CanonicalTraversable const&) const;
 
     size_t client_count() const { return m_agents.size(); }
 
