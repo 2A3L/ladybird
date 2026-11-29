@@ -1146,7 +1146,7 @@ struct TextChunker<'text> {
     /// The fonts of the chunks, each once, which the chunks name by index.
     fonts: Vec<FontHandle>,
     first_font_and_ascii_code_points_it_resolves: Option<(&'text FontHandle, u128)>,
-    font_for_every_space: Option<&'text FontHandle>,
+    line_feed_uses_space_font: std::cell::OnceCell<bool>,
 }
 
 impl<'text> TextChunker<'text> {
@@ -1155,16 +1155,6 @@ impl<'text> TextChunker<'text> {
             .frozen_font_list
             .first_font_and_ascii_code_points_it_resolves_in_text_presentation()
             .filter(|_| inputs.font_variant_emoji != font_variant_emoji::EMOJI);
-        let font_for_every_space = first_font_and_ascii_code_points_it_resolves.and_then(|(font, code_points)| {
-            let space = 1u128 << b' ';
-            let spaces_and_line_feeds = space | 1 << b'\n';
-            let every_code_point_but_spaces_and_line_feeds_resolves_to_first_font = inputs
-                .text
-                .iter()
-                .all(|&code_unit| code_unit < 128 && (code_points | spaces_and_line_feeds) & (1 << code_unit) != 0);
-            (code_points & space != 0 && every_code_point_but_spaces_and_line_feeds_resolves_to_first_font)
-                .then_some(font)
-        });
         Self {
             text: inputs.text,
             frozen_font_list: inputs.frozen_font_list,
@@ -1190,7 +1180,7 @@ impl<'text> TextChunker<'text> {
             current_index: 0,
             fonts: Vec::new(),
             first_font_and_ascii_code_points_it_resolves,
-            font_for_every_space,
+            line_feed_uses_space_font: std::cell::OnceCell::new(),
         }
     }
 
@@ -1298,8 +1288,20 @@ impl<'text> TextChunker<'text> {
     }
 
     fn font_for_space(&self, space_code_point: u32) -> Cow<'text, FontHandle> {
-        if let Some(font) = self.font_for_every_space {
-            return Cow::Borrowed(font);
+        if let Some((font, code_points)) = self.first_font_and_ascii_code_points_it_resolves {
+            if space_code_point < 128 && code_points & (1 << space_code_point) != 0 {
+                return Cow::Borrowed(font);
+            }
+            // A line feed in otherwise first-font text historically uses the same font as its spaces.
+            if space_code_point == '\n' as u32
+                && code_points & (1 << b' ') != 0
+                && *self.line_feed_uses_space_font.get_or_init(|| {
+                    let allowed = code_points | 1 << b' ' | 1 << b'\n';
+                    self.text.iter().all(|&unit| unit < 128 && allowed & (1 << unit) != 0)
+                })
+            {
+                return Cow::Borrowed(font);
+            }
         }
 
         // https://drafts.csswg.org/css-fonts-4/#font-matching-algorithm
