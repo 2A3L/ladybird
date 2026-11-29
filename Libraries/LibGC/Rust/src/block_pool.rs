@@ -26,6 +26,7 @@ use crate::{os, sanitizer};
 
 pub const CHUNK_SIZE: usize = 2 * 1024 * 1024;
 pub const BLOCKS_PER_CHUNK: usize = CHUNK_SIZE / BLOCK_SIZE;
+const CHUNK_PREPARATION_HEADROOM: usize = 16 * BLOCK_SIZE;
 
 const _: () = assert!(CHUNK_SIZE.is_multiple_of(BLOCK_SIZE));
 const _: () = assert!(BLOCKS_PER_CHUNK == 128);
@@ -89,7 +90,7 @@ impl Region {
 
     fn take_unused_block(&self) -> usize {
         let block;
-        let mut took_chunk = false;
+        let should_prepare_chunk;
         {
             let mut chunks = lock(&self.chunks);
             if chunks.next_unused_block == chunks.unused_blocks_end {
@@ -102,15 +103,16 @@ impl Region {
                 sanitizer::poison(chunk, CHUNK_SIZE);
                 chunks.next_unused_block = chunk;
                 chunks.unused_blocks_end = chunk + CHUNK_SIZE;
-                took_chunk = true;
             }
             block = chunks.next_unused_block;
             chunks.next_unused_block += BLOCK_SIZE;
+            should_prepare_chunk = chunks.unused_blocks_end - chunks.next_unused_block == CHUNK_PREPARATION_HEADROOM;
         }
+        // Give the worker some lead time without faulting in another chunk for a heap that barely used this one.
         // NB: Preparing a chunk only pays off where its pages can be faulted in ahead of time. And only a worker that
         //     is already running prepares chunks: starting it here could start a second thread before the process is
         //     sandboxed, which some sandboxes do not allow.
-        if took_chunk
+        if should_prepare_chunk
             && cfg!(any(target_os = "linux", target_os = "android"))
             && let Some(worker) = DecommitWorker::the_if_started()
         {
@@ -125,7 +127,11 @@ impl Region {
         let chunk = {
             let mut chunks = lock(&self.chunks);
             // NB: Running out of the region is left to take_unused_block(), on the thread that needs another chunk.
-            if chunks.prepared_chunk.is_some() || chunks.next_chunk_offset > self.last_chunk_offset {
+            // A burst may have moved to a new chunk while the request was waiting.
+            if chunks.unused_blocks_end - chunks.next_unused_block > CHUNK_PREPARATION_HEADROOM
+                || chunks.prepared_chunk.is_some()
+                || chunks.next_chunk_offset > self.last_chunk_offset
+            {
                 return;
             }
             let chunk = self.commit_next_chunk(&mut chunks);
