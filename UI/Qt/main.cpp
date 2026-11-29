@@ -130,7 +130,17 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
                 app->open_startup_tabs(*restored_window, browser_options.urls);
             app->offer_to_restore_unexpectedly_closed_tabs(*restored_window);
         } else {
-            auto& window = app->new_window(browser_options.urls, configuration);
+            auto const& urls = browser_options.urls;
+            auto const interleave_navigation = urls.size() > 1 && urls.first() != Ladybird::Application::settings().new_tab_page_url();
+            Vector<URL::URL> first_url;
+            if (interleave_navigation)
+                first_url.append(urls.first());
+            auto& window = app->new_window(interleave_navigation ? first_url : urls, configuration);
+            if (interleave_navigation) {
+                // Start each navigation before creating the next tab's initial page.
+                for (auto const& url : urls.span().slice(1))
+                    window.new_tab_from_url(url, Web::HTML::ActivateTab::No, Ladybird::BrowserWindow::TabLocation::end());
+            }
             window.setWindowTitle(BROWSER_PRODUCT_NAME);
             app->offer_to_restore_unexpectedly_closed_tabs(window);
         }
