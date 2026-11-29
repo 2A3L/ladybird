@@ -3136,50 +3136,44 @@ u16 Node::compare_document_position(GC::Ptr<Node> other)
     if ((node1 == nullptr || node2 == nullptr) || (&node1->root() != &node2->root()))
         return DOCUMENT_POSITION_DISCONNECTED | DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC | (node1 > node2 ? DOCUMENT_POSITION_PRECEDING : DOCUMENT_POSITION_FOLLOWING);
 
-    GC::RootVector<Node*> node1_ancestors;
-    for (auto* node = node1; node; node = node->parent())
-        node1_ancestors.append(node);
+    auto depth = [](Node const& node) {
+        size_t result = 0;
+        for (auto* ancestor = node.parent(); ancestor; ancestor = ancestor->parent())
+            ++result;
+        return result;
+    };
+    auto node1_depth = depth(*node1);
+    auto node2_depth = depth(*node2);
 
-    GC::RootVector<Node*> node2_ancestors;
-    for (auto* node = node2; node; node = node->parent())
-        node2_ancestors.append(node);
-
-    auto it_node1_ancestors = node1_ancestors.rbegin();
-    auto it_node2_ancestors = node2_ancestors.rbegin();
-    // Walk ancestor chains of both nodes starting from root
-    while (it_node1_ancestors != node1_ancestors.rend() && it_node2_ancestors != node2_ancestors.rend()) {
-        auto* ancestor1 = *it_node1_ancestors;
-        auto* ancestor2 = *it_node2_ancestors;
-
-        // If ancestors of nodes at the same level in the tree are different then preceding node is the one with lower sibling position
-        if (ancestor1 != ancestor2) {
-            auto* node = ancestor1;
-            while (node) {
-                if (node == ancestor2)
-                    return DOCUMENT_POSITION_PRECEDING;
-                node = node->next_sibling();
-            }
-            return DOCUMENT_POSITION_FOLLOWING;
+    // Align the nodes at the same depth, then find the branches below their common ancestor.
+    auto* ancestor1 = node1;
+    auto* ancestor2 = node2;
+    for (auto level = node1_depth; level > node2_depth; --level)
+        ancestor1 = ancestor1->parent();
+    for (auto level = node2_depth; level > node1_depth; --level)
+        ancestor2 = ancestor2->parent();
+    if (ancestor1 != ancestor2) {
+        while (ancestor1->parent() != ancestor2->parent()) {
+            ancestor1 = ancestor1->parent();
+            ancestor2 = ancestor2->parent();
         }
-
-        it_node1_ancestors++;
-        it_node2_ancestors++;
+        for (auto* sibling = ancestor1->next_sibling(); sibling; sibling = sibling->next_sibling()) {
+            if (sibling == ancestor2)
+                return DOCUMENT_POSITION_PRECEDING;
+        }
+        return DOCUMENT_POSITION_FOLLOWING;
     }
 
-    // NOTE: If nodes in ancestors chains are the same but one chain is longer, then one node is ancestor of another.
-    //       The node with shorter ancestors chain is the ancestor.
-    //       The node with longer ancestors chain is the descendant.
-
     // 7. If node1 is an ancestor of node2 and attr1 is null, or node1 is node2 and attr2 is non-null, then return the result of adding DOCUMENT_POSITION_CONTAINS to DOCUMENT_POSITION_PRECEDING.
-    if ((node1_ancestors.size() < node2_ancestors.size() && !attr1) || (node1 == node2 && attr2))
+    if ((node1_depth < node2_depth && !attr1) || (node1 == node2 && attr2))
         return DOCUMENT_POSITION_CONTAINS | DOCUMENT_POSITION_PRECEDING;
 
     // 8. If node1 is a descendant of node2 and attr2 is null, or node1 is node2 and attr1 is non-null, then return the result of adding DOCUMENT_POSITION_CONTAINED_BY to DOCUMENT_POSITION_FOLLOWING.
-    if ((node1_ancestors.size() > node2_ancestors.size() && !attr2) || (node1 == node2 && attr1))
+    if ((node1_depth > node2_depth && !attr2) || (node1 == node2 && attr1))
         return DOCUMENT_POSITION_CONTAINED_BY | DOCUMENT_POSITION_FOLLOWING;
 
     // 9. If node1 is preceding node2, then return DOCUMENT_POSITION_PRECEDING.
-    if (node1_ancestors.size() < node2_ancestors.size())
+    if (node1_depth < node2_depth)
         return DOCUMENT_POSITION_PRECEDING;
 
     // 10. Return DOCUMENT_POSITION_FOLLOWING.

@@ -1,0 +1,14 @@
+same node: 0
+siblings: 4
+different branches: 4
+different branches reversed: 2
+ancestor: 20
+descendant: 10
+attribute order: 36
+attribute order reversed: 34
+owner and attribute: 20
+attribute and descendant of owner: 4
+descendant of owner and attribute: 2
+moved branch: 2
+same detached tree: 2
+different roots: true

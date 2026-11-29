@@ -1,0 +1,41 @@
+<!doctype html>
+<script src="../include.js"></script>
+<div id="tree" data-first data-second>
+    <div id="left"><p><b id="deep"></b></p></div>
+    <div id="right"><b id="shallow"></b></div>
+</div>
+<div id="host"></div>
+<script>
+    test(() => {
+        const tree = document.getElementById("tree");
+        const left = document.getElementById("left");
+        const right = document.getElementById("right");
+        const deep = document.getElementById("deep");
+        const shallow = document.getElementById("shallow");
+        const first = tree.getAttributeNode("data-first");
+        const second = tree.getAttributeNode("data-second");
+        const report = (label, a, b) => println(`${label}: ${a.compareDocumentPosition(b)}`);
+
+        report("same node", deep, deep);
+        report("siblings", left, right);
+        report("different branches", deep, shallow);
+        report("different branches reversed", shallow, deep);
+        report("ancestor", left, deep);
+        report("descendant", deep, left);
+        report("attribute order", first, second);
+        report("attribute order reversed", second, first);
+        report("owner and attribute", tree, first);
+        report("attribute and descendant of owner", first, deep);
+        report("descendant of owner and attribute", deep, first);
+
+        tree.append(left);
+        report("moved branch", deep, shallow);
+        tree.remove();
+        report("same detached tree", deep, shallow);
+
+        const shadow = document.getElementById("host").attachShadow({ mode: "open" });
+        const child = shadow.appendChild(document.createElement("span"));
+        const flag = Node.DOCUMENT_POSITION_DISCONNECTED | Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC;
+        println(`different roots: ${(shadow.host.compareDocumentPosition(child) & flag) === flag}`);
+    });
+</script>
