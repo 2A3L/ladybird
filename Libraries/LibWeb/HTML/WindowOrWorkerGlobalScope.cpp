@@ -1282,7 +1282,7 @@ bool WindowOrWorkerGlobalScopeMixin::timers_are_throttled() const
     return document_is_hidden() && !as<Window>(this_impl()).associated_document().is_playing_audio();
 }
 
-static double timer_grid_origin(DOM::Document& document)
+static double timer_grid_origin(DOM::Document const& document)
 {
     if (auto navigable = document.navigable()) {
         if (auto root_document = navigable->local_root()->active_document())
