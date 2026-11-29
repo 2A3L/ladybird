@@ -1,0 +1,2 @@
+pause,enter,exit,cuechange
+paused=true, active=0

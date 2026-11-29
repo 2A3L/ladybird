@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<audio id="audio" muted src="../../../Assets/test-webm-audio.ogg"></audio>
+<script src="../include.js"></script>
+<script>
+    internals.setAutoplayPolicy("allow-audio-and-video");
+
+    promiseTest(async () => {
+        const audio = document.getElementById("audio");
+        const track = audio.addTextTrack("subtitles");
+        // A zero-duration cue is never active but still fires both events when crossed.
+        const cue = new VTTCue(1, 1, "missed cue");
+        cue.pauseOnExit = true;
+        track.addCue(cue);
+
+        const events = [];
+        audio.addEventListener("pause", () => events.push("pause"), { once: true });
+        cue.onenter = () => events.push("enter");
+        cue.onexit = () => events.push("exit");
+        const cuechange = new Promise(resolve => {
+            track.addEventListener("cuechange", () => {
+                events.push("cuechange");
+                resolve();
+            }, { once: true });
+        });
+
+        await audio.play();
+        await cuechange;
+
+        println(events.join(","));
+        println(`paused=${audio.paused}, active=${track.activeCues.length}`);
+    });
+</script>

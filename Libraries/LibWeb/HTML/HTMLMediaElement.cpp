@@ -3983,16 +3983,70 @@ void HTMLMediaElement::dispatch_time_update_event()
 void HTMLMediaElement::time_marches_on(TimeMarchesOnReason reason)
 {
     auto current_position = current_playback_position();
+    auto last_time = m_time_marches_on_last_time;
+    bool can_have_missed_cues = reason == TimeMarchesOnReason::NormalPlayback && last_time.has_value();
+
+    auto cue_is_current = [&](TextTrackCue const& cue) {
+        return cue.start_time() <= current_position && cue.end_time() > current_position;
+    };
+    auto cue_was_missed = [&](TextTrackCue const& cue) {
+        return cue.start_time() >= *last_time && cue.end_time() <= current_position;
+    };
 
     auto for_each_cue_of_hidden_or_showing_text_tracks = [&](auto callback) {
         for (size_t i = 0; i < m_text_tracks->length(); ++i) {
             auto text_track = m_text_tracks->item(i);
             if (text_track->mode() == TextTrackMode::Disabled)
                 continue;
-            for (auto const& cue : text_track->text_track_list_of_cues())
-                callback(cue);
+            for (auto const& cue : text_track->text_track_list_of_cues()) {
+                if (callback(cue) == IterationDecision::Break)
+                    return IterationDecision::Break;
+            }
+        }
+        return IterationDecision::Continue;
+    };
+
+    auto finish_cue_selection = [&] {
+        m_list_of_newly_introduced_cues.clear();
+
+        // 6. If the time was reached through the usual monotonic increase of the current playback position during normal
+        //    playback, and if the user agent has not fired a timeupdate event at the element in the past 15 to 250ms and is
+        //    not still running event handlers for such an event, then the user agent must queue a media element task given
+        //    the media element to fire an event named timeupdate at the element. (In the other cases, such as explicit seeks,
+        //    relevant events get fired as part of the overall process of changing the current playback position.)
+        if (reason == TimeMarchesOnReason::NormalPlayback && !m_running_time_update_event_handler) {
+            constexpr auto interval = AK::Duration::from_milliseconds(250);
+            auto dispatch_event = true;
+
+            auto now = MonotonicTime::now();
+            if (m_last_time_update_event_time.has_value()) {
+                auto time_since_last_event = now - *m_last_time_update_event_time;
+                dispatch_event = time_since_last_event > interval;
+            }
+
+            if (dispatch_event) {
+                m_last_time_update_event_time = now;
+                queue_a_media_element_task(GC::create_function(GC::Heap::the(), [](HTMLMediaElement& self) {
+                    self.dispatch_time_update_event();
+                }));
+            }
         }
     };
+
+    // Check the early return from step 7 without creating cue lists, while still completing steps 3, 5 and 6.
+    if (m_list_of_newly_introduced_cues.is_empty()) {
+        auto decision = for_each_cue_of_hidden_or_showing_text_tracks([&](GC::Ref<TextTrackCue> cue) {
+            bool is_current = cue_is_current(*cue);
+            if (is_current != cue->is_active() || (!is_current && can_have_missed_cues && cue_was_missed(*cue)))
+                return IterationDecision::Break;
+            return IterationDecision::Continue;
+        });
+        if (decision == IterationDecision::Continue) {
+            m_time_marches_on_last_time = current_position;
+            finish_cue_selection();
+            return;
+        }
+    }
 
     // 1. Let current cues be a list of cues, initialized to contain all the cues of all the hidden or showing text tracks
     //    of the media element (not the disabled ones) whose start times are less than or equal to the current playback
@@ -4002,15 +4056,15 @@ void HTMLMediaElement::time_marches_on(TimeMarchesOnReason reason)
     GC::RootVector<GC::Ref<TextTrackCue>> current_cues;
     GC::RootVector<GC::Ref<TextTrackCue>> other_cues;
     for_each_cue_of_hidden_or_showing_text_tracks([&](GC::Ref<TextTrackCue> cue) {
-        if (cue->start_time() <= current_position && cue->end_time() > current_position)
+        if (cue_is_current(*cue))
             current_cues.append(cue);
         else
             other_cues.append(cue);
+        return IterationDecision::Continue;
     });
 
     // 3. Let last time be the current playback position at the time this algorithm was last run for this media element,
     //    if this is not the first time it has run.
-    auto last_time = m_time_marches_on_last_time;
     m_time_marches_on_last_time = current_position;
 
     // 4. If the current playback position has, since the last time this algorithm was run, only changed through its usual
@@ -4018,9 +4072,9 @@ void HTMLMediaElement::time_marches_on(TimeMarchesOnReason reason)
     //    are greater than or equal to last time and whose end times are less than or equal to the current playback position.
     //    Otherwise, let missed cues be an empty list.
     GC::RootVector<GC::Ref<TextTrackCue>> missed_cues;
-    if (reason == TimeMarchesOnReason::NormalPlayback && last_time.has_value()) {
+    if (can_have_missed_cues) {
         for (auto const& cue : other_cues) {
-            if (cue->start_time() >= *last_time && cue->end_time() <= current_position)
+            if (cue_was_missed(*cue))
                 missed_cues.append(cue);
         }
     }
@@ -4028,30 +4082,7 @@ void HTMLMediaElement::time_marches_on(TimeMarchesOnReason reason)
     // 5. Remove all the cues in missed cues that are also in the media element's list of newly introduced cues, and then
     //    empty the element's list of newly introduced cues.
     missed_cues.remove_all_matching([&](auto const& cue) { return m_list_of_newly_introduced_cues.contains_slow(cue); });
-    m_list_of_newly_introduced_cues.clear();
-
-    // 6. If the time was reached through the usual monotonic increase of the current playback position during normal
-    //    playback, and if the user agent has not fired a timeupdate event at the element in the past 15 to 250ms and is
-    //    not still running event handlers for such an event, then the user agent must queue a media element task given
-    //    the media element to fire an event named timeupdate at the element. (In the other cases, such as explicit seeks,
-    //    relevant events get fired as part of the overall process of changing the current playback position.)
-    if (reason == TimeMarchesOnReason::NormalPlayback && !m_running_time_update_event_handler) {
-        constexpr auto interval = AK::Duration::from_milliseconds(250);
-        auto dispatch_event = true;
-
-        auto now = MonotonicTime::now();
-        if (m_last_time_update_event_time.has_value()) {
-            auto time_since_last_event = now - *m_last_time_update_event_time;
-            dispatch_event = time_since_last_event > interval;
-        }
-
-        if (dispatch_event) {
-            m_last_time_update_event_time = now;
-            queue_a_media_element_task(GC::create_function(GC::Heap::the(), [](HTMLMediaElement& self) {
-                self.dispatch_time_update_event();
-            }));
-        }
-    }
+    finish_cue_selection();
 
     // 7. If all of the cues in current cues have their text track cue active flag set, none of the cues in other cues have
     //    their text track cue active flag set, and missed cues is empty, then return.
