@@ -1282,6 +1282,39 @@ bool WindowOrWorkerGlobalScopeMixin::timers_are_throttled() const
     return document_is_hidden() && !as<Window>(this_impl()).associated_document().is_playing_audio();
 }
 
+static double timer_grid_origin(DOM::Document& document)
+{
+    if (auto navigable = document.navigable()) {
+        if (auto root_document = navigable->local_root()->active_document())
+            return relevant_settings_object(*root_document).time_origin();
+    }
+    return relevant_settings_object(document).time_origin();
+}
+
+struct TimerWakeUpGrid {
+    double origin;
+    double interval;
+    Optional<double> intensive_interval;
+    Optional<double> last_chained_wake_up;
+};
+
+static i32 timer_delay_on_grid(TimerWakeUpGrid const& grid, TimerThrottlingClass throttling_class, double deadline)
+{
+    auto wake_up_at_or_after = [&](double time, double interval) {
+        return grid.origin + ceil((time - grid.origin) / interval) * interval;
+    };
+
+    auto now = HighResolutionTime::unsafe_shared_current_time();
+    auto due = max(now, deadline);
+    auto wake_up = wake_up_at_or_after(due, grid.interval);
+    if (throttling_class == TimerThrottlingClass::Chained && grid.intensive_interval.has_value()) {
+        auto intensive_interval = *grid.intensive_interval;
+        auto ordinary_wake_up_from = grid.last_chained_wake_up.has_value() ? max(due, *grid.last_chained_wake_up + intensive_interval) : due;
+        wake_up = min(wake_up_at_or_after(due, intensive_interval), wake_up_at_or_after(ordinary_wake_up_from, grid.interval));
+    }
+    return timer_delay_from(wake_up - now);
+}
+
 // A hidden document runs a delayed timer only at a wake-up. The wake-ups are one wake-up interval apart, on a grid
 // aligned to the time origin of the page's local root document — the same grid for every frame of the page, so all
 // of their timers run in one wake-up rather than each frame's in its own — and the timer runs at the first wake-up
@@ -1297,38 +1330,37 @@ Optional<i32> WindowOrWorkerGlobalScopeMixin::throttled_timer_delay(TimerThrottl
         return {};
 
     auto& document = as<Window>(this_impl()).associated_document();
-    auto grid_origin = [&] {
-        if (auto navigable = document.navigable()) {
-            if (auto root_document = navigable->local_root()->active_document())
-                return relevant_settings_object(*root_document).time_origin();
-        }
-        return relevant_settings_object(document).time_origin();
-    }();
-    auto wake_up_at_or_after = [&](double time, double interval) {
-        return grid_origin + ceil((time - grid_origin) / interval) * interval;
-    };
-
-    auto now = HighResolutionTime::unsafe_shared_current_time();
-    auto due = max(now, deadline);
-    auto interval = m_hidden_document_timer_wake_up_interval;
-    auto wake_up = wake_up_at_or_after(due, interval);
-    if (throttling_class == TimerThrottlingClass::Chained && m_chained_timers_intensively_throttled) {
-        auto intensive_interval = m_intensive_timer_wake_up_interval;
-        auto ordinary_wake_up_from = m_last_chained_timer_wake_up.has_value() ? max(due, *m_last_chained_timer_wake_up + intensive_interval) : due;
-        wake_up = min(wake_up_at_or_after(due, intensive_interval), wake_up_at_or_after(ordinary_wake_up_from, interval));
-    }
-    return timer_delay_from(wake_up - now);
+    auto intensive_interval = m_chained_timers_intensively_throttled ? Optional<double> { m_intensive_timer_wake_up_interval } : Optional<double> {};
+    TimerWakeUpGrid grid { timer_grid_origin(document), m_hidden_document_timer_wake_up_interval, intensive_interval, m_last_chained_timer_wake_up };
+    return timer_delay_on_grid(grid, throttling_class, deadline);
 }
 
 // Re-arms every timer still on the clock for the wake-up it's due at now (see throttled_timer_delay()).
 void WindowOrWorkerGlobalScopeMixin::realign_timers()
 {
     auto now = HighResolutionTime::unsafe_shared_current_time();
+    Optional<TimerWakeUpGrid> grid;
+    bool resolved_grid = false;
     for (auto& [id, timer] : m_timers) {
         // A timer that has fired and has its task queued is done with the clock.
         if (!timer->is_active())
             continue;
-        auto delay = throttled_timer_delay(timer->throttling_class(), timer->deadline());
+
+        Optional<i32> delay;
+        auto throttling_class = timer->throttling_class();
+        if (throttling_class != TimerThrottlingClass::Immediate) {
+            if (!resolved_grid) {
+                // Restarting timers does not run callbacks or change the document's throttling policy.
+                if (timers_are_throttled()) {
+                    auto& document = as<Window>(this_impl()).associated_document();
+                    auto intensive_interval = m_chained_timers_intensively_throttled ? Optional<double> { m_intensive_timer_wake_up_interval } : Optional<double> {};
+                    grid = TimerWakeUpGrid { timer_grid_origin(document), m_hidden_document_timer_wake_up_interval, intensive_interval, m_last_chained_timer_wake_up };
+                }
+                resolved_grid = true;
+            }
+            if (grid.has_value())
+                delay = timer_delay_on_grid(*grid, throttling_class, timer->deadline());
+        }
         timer->restart(delay.value_or(timer_delay_from(timer->deadline() - now)));
     }
 }
