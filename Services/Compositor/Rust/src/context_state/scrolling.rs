@@ -760,6 +760,7 @@ impl ContextState {
         }
         self.store_pending_async_scroll_offsets(&answers, None);
         if self.has_async_scrolling_state {
+            // Rebuild once for all offsets and visual viewport transforms applied in this batch.
             self.rebuild_wheel_hit_test_targets();
         }
         self.request_rendering_update();
@@ -862,7 +863,6 @@ impl ContextState {
             clamp_visual_viewport_transform_to_viewport(&mut transform, self.async_scrolling_viewport_rect);
             self.scene.set_async_visual_viewport_transform(transform);
             self.visual_viewport_document_id = Some(scroll_request.stable_node_id.node_id);
-            self.rebuild_wheel_hit_test_targets();
         }
         let new_scroll_offset = visual_viewport_scroll_offset(&transform);
         answers.push(AsyncScrollOffset {
