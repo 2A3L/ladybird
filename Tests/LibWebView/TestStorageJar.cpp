@@ -108,6 +108,31 @@ TEST_CASE(legacy_cloning_a_canonical_traversable_creates_an_independent_copy)
     EXPECT_EQ(clone.session_storage().get_item(WebView::StorageEndpointType::SessionStorage, "https://b.example"_string, "other"_utf16), Optional<Utf16String> { "preserved"_utf16 });
 }
 
+TEST_CASE(consuming_a_storage_snapshot_preserves_origin_data_and_destination_observer)
+{
+    constexpr auto endpoint = WebView::StorageEndpointType::SessionStorage;
+    auto first_origin = "https://a.example"_string;
+    auto second_origin = "https://b.example"_string;
+    auto key = "key"_utf16;
+    auto snapshot = WebView::StorageJar::create();
+    snapshot->set_item(endpoint, first_origin, key, "first"_utf16);
+    snapshot->set_item(endpoint, second_origin, key, "second"_utf16);
+    auto first_usage = snapshot->bottle_usage(endpoint, first_origin);
+
+    size_t changes = 0;
+    auto restored = WebView::StorageJar::create();
+    restored->on_change = [&](auto const&) { ++changes; };
+    restored->take_transient_storage_from(move(snapshot));
+
+    EXPECT_EQ(changes, 0u);
+    EXPECT_EQ(restored->get_item(endpoint, first_origin, key), Optional<Utf16String> { "first"_utf16 });
+    EXPECT_EQ(restored->get_item(endpoint, second_origin, key), Optional<Utf16String> { "second"_utf16 });
+    EXPECT_EQ(restored->bottle_usage(endpoint, first_origin), first_usage);
+    restored->remove_item(endpoint, first_origin, key);
+    EXPECT_EQ(changes, 1u);
+    EXPECT_EQ(restored->get_item(endpoint, second_origin, key), Optional<Utf16String> { "second"_utf16 });
+}
+
 TEST_CASE(storage_quota_is_enforced_per_storage_key)
 {
     auto jar = WebView::StorageJar::create();
