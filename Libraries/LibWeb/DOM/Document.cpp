@@ -822,7 +822,6 @@ Document::Document(Page& page, GC::Ref<EventTarget> relevant_global_event_target
     , m_fonts(CSS::FontFaceSet::create(relevant_settings_object()))
     , m_temporary_document_for_fragment_parsing(temporary_document_for_fragment_parsing == TemporaryDocumentForFragmentParsing::Yes)
     , m_editing_host_manager(EditingHostManager::create(*this))
-    , m_dynamic_view_transition_style_sheet(parse_css_stylesheet(CSS::Parser::ParsingParams {}, ""sv, {}))
     , m_style_scope(*this)
 {
     m_rust_custom_property_registry = CSS::ComputedValuesFFI::rust_custom_property_registry_create();
@@ -11777,6 +11776,13 @@ void Document::flush_the_update_callback_queue()
 
     // 2. Set document’s update callback queue to an empty list.
     m_update_callback_queue.clear();
+}
+
+CSS::StyleSheetState& Document::ensure_dynamic_view_transition_style_sheet()
+{
+    if (!m_dynamic_view_transition_style_sheet)
+        m_dynamic_view_transition_style_sheet = parse_css_stylesheet(CSS::Parser::ParsingParams {}, ""sv, {});
+    return *m_dynamic_view_transition_style_sheet;
 }
 
 void Document::set_rendering_suppression_for_view_transitions(bool value)

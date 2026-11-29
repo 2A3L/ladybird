@@ -447,8 +447,6 @@ void ViewTransition::setup_transition_pseudo_elements()
 
     // 2. Set document’s show view transition tree to true.
     document.set_show_view_transition_tree(true);
-    // Note: stylesheet is not a variable in the spec but ends up being referenced a lot in this algorithm.
-    auto stylesheet = document.dynamic_view_transition_style_sheet();
 
     // 3. For each transitionName → capturedElement of transition’s named elements:
     for (auto [transition_name, captured_element] : m_named_elements) {
@@ -484,6 +482,9 @@ void ViewTransition::setup_transition_pseudo_elements()
             // 2. Append new to imagePair.
             image_pair->append_child(new_);
         }
+
+        // OPTIMIZATION: Create the dynamic sheet only once there are capture rules to insert.
+        auto* stylesheet = &document.ensure_dynamic_view_transition_style_sheet();
 
         // 7. If capturedElement’s old image is null, then:
         if (!captured_element->old_image.has_value()) {
@@ -961,7 +962,7 @@ ErrorOr<void> ViewTransition::update_pseudo_element_styles()
             //   color-scheme: colorScheme;
             // }
             // NOTE: The above code example contains variables to be replaced.
-            auto stylesheet = document().dynamic_view_transition_style_sheet();
+            auto* stylesheet = &document().ensure_dynamic_view_transition_style_sheet();
             unsigned index = MUST(stylesheet->insert_rule(Utf16String::formatted(R"(
                 :root::view-transition-group({}) {{
                     width: {};
@@ -1041,7 +1042,8 @@ void ViewTransition::clear_view_transition()
             // 1. If style is not null, and style is in document’s dynamic view transition style sheet, then remove
             //    style from document’s dynamic view transition style sheet.
             if (style) {
-                auto stylesheet = document.dynamic_view_transition_style_sheet();
+                auto* stylesheet = document.dynamic_view_transition_style_sheet();
+                VERIFY(stylesheet);
                 auto rules = stylesheet->css_rules();
                 for (u32 i = 0; i < rules->length(); i++) {
                     if (GC::Ptr { rules->item(i) } == style) {
