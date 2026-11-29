@@ -470,7 +470,7 @@ WebIDL::ExceptionOr<void> Node::set_text_content(Optional<Utf16String> const& ma
         if (!first_child() && content.is_empty()) {
             return {};
         }
-        string_replace_all(content);
+        string_replace_all(maybe_content.value_or(Utf16String {}));
     }
 
     // If CharacterData, replace data with node this, offset 0, count this’s length, and data the given value.
