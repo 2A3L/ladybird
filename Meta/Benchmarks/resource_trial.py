@@ -271,7 +271,6 @@ def measure(trial, group, process, browser, trace):
 def stop_browser(unit, group, process, log):
     # Browser shutdown is outside the measurement. Kill only this ephemeral scope.
     subprocess.run(["systemctl", "--user", "kill", "--signal=KILL", unit], stdout=log, stderr=log, timeout=3)
-    process.wait(timeout=3)
 
     def empty():
         try:
@@ -279,7 +278,18 @@ def stop_browser(unit, group, process, log):
         except FileNotFoundError:
             return True
 
-    wait_for(empty, 2, f"Browser processes remain in {group}")
+    lingering = f"Browser processes remain in {group}"
+    wait_for(empty, 2, lingering)
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        if not empty():
+            raise RuntimeError(lingering)
+        # The direct launcher may outlive its browser scope.
+        process.kill()
+        process.wait(timeout=2)
+    if not empty():
+        raise RuntimeError(lingering)
 
 
 def browser_run(args):
