@@ -130,7 +130,17 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
                 app->open_startup_tabs(*restored_window, browser_options.urls);
             app->offer_to_restore_unexpectedly_closed_tabs(*restored_window);
         } else {
-            auto& window = app->new_window(browser_options.urls, configuration);
+            auto const& urls = browser_options.urls;
+            // Passing only the first URL must not trigger the single New Tab Page's address-bar behavior.
+            auto defer_background_tabs = urls.size() > 1
+                && !browser_options.webdriver_browser_endpoint.has_value()
+                && urls.first() != Ladybird::Application::settings().new_tab_page_url()
+                && all_of(urls, [](auto const& url) { return url.scheme() == "http"sv || url.scheme() == "https"sv; });
+            auto& window = defer_background_tabs
+                ? app->new_window({ urls.first() }, configuration)
+                : app->new_window(urls, configuration);
+            if (defer_background_tabs)
+                window.open_startup_background_tabs(urls.span().slice(1));
             window.setWindowTitle(BROWSER_PRODUCT_NAME);
             app->offer_to_restore_unexpectedly_closed_tabs(window);
         }

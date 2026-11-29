@@ -8,6 +8,7 @@
 #pragma once
 
 #include <AK/Array.h>
+#include <AK/HashMap.h>
 #include <AK/Optional.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
@@ -186,6 +187,7 @@ public:
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
+    void open_startup_background_tabs(ReadonlySpan<URL::URL>);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
@@ -213,6 +215,9 @@ public:
     void report_activation_to_session_store();
     void cancel_window_close_preflight();
     void on_tab_load_start(Tab&);
+    void on_tab_browser_navigation_started(Tab&);
+    void on_tab_navigation_finished(Tab&);
+    void on_tab_web_content_crashed(Tab&);
     void on_tab_navigated_by_user(Tab&);
     FullscreenMode& fullscreen_mode();
 
@@ -295,9 +300,12 @@ private:
     virtual void config_variable_changed(WebView::ConfigVariableID) override;
 
     Tab& create_restored_tab(RestoredSessionTab const&, int index, bool defer);
-    void initialize_tab(Tab*);
+    void initialize_tab(Tab*, URL::URL const& initial_url = {});
     void initialize_tab_view(Tab*);
     void uninitialize_tab(Tab*);
+    void schedule_startup_background_load();
+    void load_next_startup_background_tab();
+    void forget_startup_background_tab(Tab&);
     void update_window_title(QString const&);
     void register_window_with_session_store();
     void sync_session_tab_order();
@@ -348,6 +356,13 @@ private:
     Array<QPointer<PageCard>, 3> m_page_cards;
     QPointer<WebContentView> m_page_cards_view;
     Vector<QPointer<Tab>> m_background_tabs_from_current_tab;
+    enum class StartupBackgroundLoad : u8 {
+        WaitingForNavigation,
+        Navigating,
+    };
+    Vector<Tab*> m_pending_startup_background_tabs;
+    HashMap<Tab*, StartupBackgroundLoad> m_startup_background_loads;
+    QTimer* m_startup_background_load_timer { nullptr };
     DevToolsBanner* m_devtools_banner { nullptr };
 
     QWidget* m_menu_bar_window_controls { nullptr };

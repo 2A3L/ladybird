@@ -351,6 +351,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_loading_state_change = [this](bool is_loading) {
         set_loading(is_loading);
+        if (!is_loading)
+            m_window->on_tab_navigation_finished(*this);
     };
     view().on_load_start = [this] {
         m_window->on_tab_load_start(*this);
@@ -362,6 +364,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_load_finish = [this](auto const&) {
         m_suppress_javascript_dialogs_until_navigation = false;
+        m_window->on_tab_navigation_finished(*this);
     };
 
     view().on_top_level_navigation_commit = [this] {
@@ -369,6 +372,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_suppress_javascript_dialogs_until_navigation = false;
         m_javascript_dialogs_shown_by_document = 0;
         m_javascript_dialogs_blocked_for_document = false;
+        m_window->on_tab_navigation_finished(*this);
     };
 
     view().on_browser_history_traversal_complete = [this] {
@@ -499,11 +503,13 @@ void Tab::initialize(Optional<u64> hub_view_id)
     };
 
     view().on_before_browser_initiated_navigation = [this] {
+        m_window->on_tab_browser_navigation_started(*this);
         m_suppress_javascript_dialogs_until_navigation = true;
         m_javascript_dialog->dismiss();
     };
 
     view().on_web_content_crashed = [this](auto) {
+        m_window->on_tab_web_content_crashed(*this);
         m_suppress_javascript_dialogs_until_navigation = false;
         m_javascript_dialog->reset();
 

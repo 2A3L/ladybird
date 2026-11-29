@@ -75,6 +75,8 @@ static constexpr int WINDOW_RESIZE_BORDER_WIDTH = 6;
 static constexpr int WINDOW_RESIZE_CORNER_WIDTH = WINDOW_RESIZE_BORDER_WIDTH * 2;
 static constexpr int WINDOW_CORNER_RADIUS = 6;
 static constexpr int MENU_BAR_LEADING_ROOM = 8;
+static constexpr size_t STARTUP_BACKGROUND_LOAD_LIMIT = 4;
+static constexpr int STARTUP_BACKGROUND_LOAD_OVERFLOW_INTERVAL_MS = 1000;
 #if defined(AK_OS_MACOS)
 // NB: AppKit puts the traffic lights 10 px in, so they move this far to sit NATIVE_MACOS_WINDOW_CONTROLS_INSET in.
 static constexpr int NATIVE_WINDOW_CONTROL_X_OFFSET = NATIVE_MACOS_WINDOW_CONTROLS_INSET - 10;
@@ -778,6 +780,67 @@ void BrowserWindow::open_history_entry_in_new_tab(Tab& source_tab, int delta, We
         duplicate_tab(source_tab, activate_tab, *step);
 }
 
+void BrowserWindow::open_startup_background_tabs(ReadonlySpan<URL::URL> urls)
+{
+    for (auto const& url : urls) {
+        DeferredTab deferred_tab {
+            .session_tab_id = {},
+            .url = url,
+            .title = qstring_from_ak_string(url.serialize()),
+            .favicon = {},
+            .history = {},
+            .discarded_tab_state_id = {},
+        };
+        auto* tab = new Tab(this, AK::move(deferred_tab));
+        auto index = m_tabs_container->count();
+        m_tabs_container->insert_tab(index, tab, tab->title());
+        initialize_tab(tab, url);
+        tab_title_changed(index, tab->title());
+        m_pending_startup_background_tabs.append(tab);
+    }
+
+    m_startup_background_load_timer = new QTimer(this);
+    m_startup_background_load_timer->setSingleShot(true);
+    m_startup_background_load_timer->setTimerType(Qt::PreciseTimer);
+    connect(m_startup_background_load_timer, &QTimer::timeout, this, &BrowserWindow::load_next_startup_background_tab);
+    schedule_startup_background_load();
+}
+
+void BrowserWindow::schedule_startup_background_load()
+{
+    if (!m_startup_background_load_timer)
+        return;
+
+    if (m_pending_startup_background_tabs.is_empty() || m_window_close_coordinator.is_running() || m_window_close_approved) {
+        m_startup_background_load_timer->stop();
+        return;
+    }
+
+    // A slow or stalled load still counts. While all slots are occupied, each timer expiry admits one more tab.
+    auto delay = m_startup_background_loads.size() < STARTUP_BACKGROUND_LOAD_LIMIT ? 0 : STARTUP_BACKGROUND_LOAD_OVERFLOW_INTERVAL_MS;
+    if (!m_startup_background_load_timer->isActive() || m_startup_background_load_timer->interval() != delay)
+        m_startup_background_load_timer->start(delay);
+}
+
+void BrowserWindow::load_next_startup_background_tab()
+{
+    if (m_pending_startup_background_tabs.is_empty() || m_window_close_coordinator.is_running() || m_window_close_approved)
+        return;
+
+    auto* tab = m_pending_startup_background_tabs.take_first();
+    m_startup_background_loads.set(tab, StartupBackgroundLoad::WaitingForNavigation);
+    tab->ensure_loaded();
+    schedule_startup_background_load();
+}
+
+void BrowserWindow::forget_startup_background_tab(Tab& tab)
+{
+    auto was_pending = m_pending_startup_background_tabs.remove_first_matching([&](auto* pending_tab) { return pending_tab == &tab; });
+    auto was_loading = m_startup_background_loads.remove(&tab);
+    if (was_pending || was_loading)
+        schedule_startup_background_load();
+}
+
 void BrowserWindow::restore_tabs(Vector<RestoredSessionTab> const& tabs, i64 active_tab_index)
 {
     if (tabs.is_empty())
@@ -923,13 +986,13 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocat
     return *tab;
 }
 
-void BrowserWindow::initialize_tab(Tab* tab)
+void BrowserWindow::initialize_tab(Tab* tab, URL::URL const& initial_url)
 {
     if (m_session_window_id.has_value() && !tab->session_tab_id().has_value()) {
         auto insertion_index = tab_index(tab);
         SessionStore::TabOpened opened {
             .window_id = m_session_window_id,
-            .initial_url = {},
+            .initial_url = initial_url,
             .insertion_index = insertion_index >= 0 ? Optional<i64> { insertion_index } : Optional<i64> {},
             .is_active = m_current_tab == tab ? SessionStore::IsActive::Yes : SessionStore::IsActive::No,
         };
@@ -990,6 +1053,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
 
 void BrowserWindow::uninitialize_tab(Tab* tab)
 {
+    forget_startup_background_tab(*tab);
     QObject::disconnect(tab, nullptr, this, nullptr);
     if (tab->is_loaded())
         QObject::disconnect(&tab->view(), nullptr, this, nullptr);
@@ -1115,9 +1179,11 @@ void BrowserWindow::set_current_tab(Tab* tab)
     if (tab == m_current_tab)
         return;
 
-    // A restored tab loads only once it's selected.
-    if (tab)
+    // Selection loads a deferred tab immediately, even if it was still waiting for a startup slot.
+    if (tab && !tab->is_loaded()) {
+        forget_startup_background_tab(*tab);
         tab->ensure_loaded();
+    }
 
     // What a tab's toolbar showed belongs to that tab, so it goes away with it however another tab is selected.
     if (m_current_tab) {
@@ -1221,6 +1287,7 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     }
 
     auto* tab = m_tabs_container->tab(index);
+    forget_startup_background_tab(*tab);
     m_tabs_container->remove_tab(index);
     if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value()) {
         SessionStore::TabClosed closed {
@@ -2342,6 +2409,9 @@ void BrowserWindow::report_session_window_geometry()
 
 void BrowserWindow::begin_window_close_preflight(Function<void(bool approved)> on_complete)
 {
+    if (m_startup_background_load_timer)
+        m_startup_background_load_timer->stop();
+
     m_window_close_active_tab_index = static_cast<i64>(max(m_tabs_container->current_index(), 0));
     m_window_close_original_active_tab = m_current_tab;
     m_window_close_current_preflight_tab = nullptr;
@@ -2428,6 +2498,7 @@ void BrowserWindow::begin_window_close_preflight(Function<void(bool approved)> o
             weak_this->for_each_tab([](auto& tab) {
                 tab.cancel_window_close_preflight();
             });
+            weak_this->schedule_startup_background_load();
             if (auto on_complete = AK::move(weak_this->m_window_close_preflight_on_complete))
                 on_complete(false);
         });
@@ -2456,6 +2527,41 @@ void BrowserWindow::cancel_window_close_preflight()
     for_each_tab([](auto& tab) {
         tab.cancel_window_close_preflight();
     });
+    schedule_startup_background_load();
+}
+
+void BrowserWindow::on_tab_browser_navigation_started(Tab& tab)
+{
+    // The Hub acknowledges browser-initiated navigation before it reports the load's commit or termination.
+    // Events from the initial about:blank document can precede this acknowledgement.
+    auto load = m_startup_background_loads.find(&tab);
+    if (load == m_startup_background_loads.end())
+        return;
+    if (load->value == StartupBackgroundLoad::WaitingForNavigation) {
+        load->value = StartupBackgroundLoad::Navigating;
+        return;
+    }
+
+    // The slot belongs to the CLI startup request. Another browser-initiated navigation leaves the startup batch
+    // immediately, even if the original navigation is already finalizing and can still report a commit.
+    m_startup_background_loads.remove(load);
+    schedule_startup_background_load();
+}
+
+void BrowserWindow::on_tab_navigation_finished(Tab& tab)
+{
+    auto load = m_startup_background_loads.find(&tab);
+    if (load == m_startup_background_loads.end() || load->value != StartupBackgroundLoad::Navigating)
+        return;
+
+    m_startup_background_loads.remove(load);
+    schedule_startup_background_load();
+}
+
+void BrowserWindow::on_tab_web_content_crashed(Tab& tab)
+{
+    if (m_startup_background_loads.remove(&tab))
+        schedule_startup_background_load();
 }
 
 void BrowserWindow::on_tab_navigated_by_user(Tab& tab)

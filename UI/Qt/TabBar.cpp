@@ -3490,8 +3490,10 @@ void TabWidget::insert_tab(int index, Tab* widget, QString const& label)
             size_page_like(*widget, *current);
         widget->view().installEventFilter(this);
     } else {
-        // A tab that hasn't loaded gets the filter for its view once it has one.
+        // Once the view exists, size it before it loads if the tab is still in the background.
         auto did_load = [this, widget] {
+            if (auto* current = as_if<Tab>(m_stacked_widget->currentWidget()); current && current != widget && current->is_loaded())
+                size_page_like(*widget, *current);
             widget->view().installEventFilter(this);
         };
         connect(widget, &Tab::loaded, this, did_load, Qt::SingleShotConnection);
@@ -4303,7 +4305,7 @@ void TabWidget::resizeEvent(QResizeEvent* event)
 // a tab that was created before the window was first shown — which is every tab but the first on a command line, and
 // every restored one. Their pages may already be loading. So, whenever the current page's view gets its size, then size
 // every hidden page's view the same, until it has had a real size. A tab that hasn't loaded is skipped: It has no view
-// yet, and it loads only once it's the current page, which the stacked layout sizes.
+// yet, and receives its size when its view is created.
 // NB: This hangs off the view's own resize event, not this widget's: At the window's first show, this widget is laid
 // out before the current page's child layout has run. So at that point the current view still has its placeholder size.
 void TabWidget::size_hidden_pages_like_the_current_one()

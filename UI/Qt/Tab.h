@@ -62,9 +62,9 @@ public:
     }
 };
 
-// What a restored tab shows until it's selected: It has no view, and so no WebContent process, until then.
+// What an unloaded tab shows until it gets a view and WebContent process.
 struct DeferredTab {
-    SessionTabId session_tab_id { 0 };
+    Optional<SessionTabId> session_tab_id;
     URL::URL url;
     QString title;
     QIcon favicon;
