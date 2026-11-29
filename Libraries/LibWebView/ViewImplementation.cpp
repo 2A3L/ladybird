@@ -47,6 +47,7 @@
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebDriverBiDi.h>
+#include <LibWebView/WorkerAgentManager.h>
 #include <math.h>
 
 namespace WebView {
@@ -779,8 +780,9 @@ void ViewImplementation::for_each_process_that_discarding_ends(Function<void(Web
 bool ViewImplementation::discarding_ends_a_process() const
 {
     auto ends_a_process = false;
-    for_each_process_that_discarding_ends([&](WebContentClient&) {
-        ends_a_process = true;
+    for_each_process_that_discarding_ends([&](WebContentClient& client) {
+        if (!ends_a_process && !WorkerAgentManager::the().has_shared_worker_that_would_outlive_tab(client, traversable()))
+            ends_a_process = true;
     });
     return ends_a_process;
 }
