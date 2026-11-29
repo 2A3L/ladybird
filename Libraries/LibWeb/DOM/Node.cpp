@@ -426,6 +426,9 @@ Optional<Utf16String> Node::alternative_text() const
 // https://dom.spec.whatwg.org/#concept-descendant-text-content
 Utf16String Node::descendant_text_content() const
 {
+    if (auto const* text = as_if<Text>(first_child()); text && !text->next_sibling())
+        return text->data();
+
     Utf16StringBuilder builder;
 
     for_each_in_subtree_of_type<Text>([&](auto& text_node) {
