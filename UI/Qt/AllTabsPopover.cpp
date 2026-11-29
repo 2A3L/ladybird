@@ -16,6 +16,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QScrollArea>
@@ -127,8 +128,12 @@ public:
     }
 
 private:
-    virtual void paintEvent(QPaintEvent*) override
+    virtual void paintEvent(QPaintEvent* event) override
     {
+        auto exposed = event->rect().intersected(rect());
+        if (exposed.isEmpty())
+            return;
+
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         auto const& panel = Theme::panel();
@@ -138,14 +143,17 @@ private:
         detail_font.setPixelSize(12);
         QFontMetricsF detail_metrics(detail_font);
 
-        for (size_t row = 0; row < m_rows.size(); ++row) {
+        // Qt rounds the clip to device pixels, so include adjacent rows for antialiased edges at fractional scale.
+        auto first_row = max(0, exposed.top() / ROW_HEIGHT - 1);
+        auto last_row = min(exposed.bottom() / ROW_HEIGHT + 1, static_cast<int>(m_rows.size()) - 1);
+        for (auto row = first_row; row <= last_row; ++row) {
             auto const& entry = m_entries[m_rows[row]];
-            auto rect = row_rect(static_cast<int>(row));
+            auto rect = row_rect(row);
 
-            if (entry.is_current || static_cast<int>(row) == m_highlighted_row) {
+            if (entry.is_current || row == m_highlighted_row) {
                 QPainterPath path;
                 path.addRoundedRect(QRectF(rect), ROW_RADIUS, ROW_RADIUS);
-                painter.fillPath(path, static_cast<int>(row) == m_highlighted_row && !entry.is_current ? panel.pressed : panel.control);
+                painter.fillPath(path, row == m_highlighted_row && !entry.is_current ? panel.pressed : panel.control);
             }
 
             auto x = rect.left() + ROW_HORIZONTAL_PADDING;
@@ -258,7 +266,7 @@ AllTabsPopover::AllTabsPopover(QWidget* parent)
     // NB: QScrollArea fills the background of the widget it scrolls, but the list sits on the card.
     m_tab_list->setAutoFillBackground(false);
     m_scroll_area->viewport()->setAutoFillBackground(false);
-    // NB: The fade at the bottom of the list moves with the visible part, so scrolling repaints the whole list.
+    // The fade at the bottom of the list moves with the visible part, so update it when scrolling.
     QObject::connect(m_scroll_area->verticalScrollBar(), &QScrollBar::valueChanged, m_tab_list, qOverload<>(&QWidget::update));
     layout->addWidget(m_scroll_area);
 
