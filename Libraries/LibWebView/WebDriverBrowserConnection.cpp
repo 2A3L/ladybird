@@ -86,7 +86,10 @@ void WebDriverBrowserConnection::navigate_to(u64 command_id, String window_handl
             && url.equals(current_url, URL::ExcludeFragment::Yes);
         if (url.scheme() != "javascript"sv && !is_same_document_fragment_navigation)
             view->did_start_webdriver_navigation();
-        view->load_for_webdriver_navigation(url);
+        if (!view->load_for_webdriver_navigation(url)) {
+            strong_this->async_command_complete(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Could not replace crashed WebContent"sv));
+            return;
+        }
 
         // FIXME: 10. If the current top-level browsing context contains a refresh state pragma directive of time 1 second or less, wait until the refresh timeout has elapsed, a new navigate has begun, and return to the first step of this algorithm.
 
@@ -121,7 +124,10 @@ void WebDriverBrowserConnection::refresh(u64 command_id, String window_handle)
 
         // 3. Initiate an overridden reload of the current top-level browsing context’s active document.
         view->did_start_webdriver_navigation();
-        view->reload();
+        if (!view->reload()) {
+            strong_this->async_command_complete(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Could not replace crashed WebContent"sv));
+            return;
+        }
 
         // FIXME: 4. If url is special except for file:
         // FIXME:     1. Try to wait for navigation to complete.
@@ -277,9 +283,11 @@ void WebDriverBrowserConnection::traverse_history(u64 command_id, String window_
                 return;
             }
 
-            view->traverse_the_history_by_delta(delta, CheckForCancelation::Yes, [strong_this, command_id]() {
+            auto started = view->traverse_the_history_by_delta(delta, CheckForCancelation::Yes, [strong_this, command_id]() {
                 strong_this->async_command_complete(command_id, JsonValue {});
             });
+            if (!started)
+                strong_this->async_command_complete(command_id, Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Could not replace crashed WebContent"sv));
         });
     };
 

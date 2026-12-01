@@ -456,8 +456,10 @@ void CanonicalTraversable::set_page_standing_in_for_lost_document(Badge<ViewImpl
 {
     did_lose_active_document();
     m_page_standing_in_for_lost_document = move(page);
-    if (auto* bidi = WebDriverBiDi::the())
-        bidi->push_session_state_for_client(m_page_standing_in_for_lost_document->client());
+    if (auto* connection = m_page_standing_in_for_lost_document->routed_connection()) {
+        if (auto* bidi = WebDriverBiDi::the())
+            bidi->push_session_state_for_client(*connection);
+    }
 }
 
 void CanonicalTraversable::did_activate_document_in(Badge<CanonicalNavigable>, WebContentPage& host)

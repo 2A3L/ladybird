@@ -52,8 +52,11 @@ Vector<ProcessSnapshot> process_snapshots(ProcessManager& manager)
                 || (current->view == &view && kind == ProcessPageKind::TopLevel && current->kind == ProcessPageKind::Frame))
                 process_pages.set(child_id, ProcessPage { &view, url, kind });
         };
-        auto top_level_child_id = view.page().client().child_id();
-        add_page(top_level_child_id, view.url(), ProcessPageKind::TopLevel);
+        Optional<u64> top_level_child_id;
+        if (auto* client = view.page().routed_connection()) {
+            top_level_child_id = client->child_id();
+            add_page(*top_level_child_id, view.url(), ProcessPageKind::TopLevel);
+        }
         ProcessTabSnapshot tab {
             .title = view.title(),
             .page = {
@@ -74,7 +77,8 @@ Vector<ProcessSnapshot> process_snapshots(ProcessManager& manager)
                 tab.seconds_until_discarded_after_inactivity = max<i64>(0, remaining.to_seconds());
             }
         }
-        process_tabs.ensure(top_level_child_id).append(move(tab));
+        if (top_level_child_id.has_value())
+            process_tabs.ensure(*top_level_child_id).append(move(tab));
         view.traversable().for_each_in_subtree([&](auto const& navigable) {
             if (navigable.has_remote_host() && navigable.replicated_state().has_value()) {
                 auto child_id = navigable.remote_host().client().child_id();

@@ -1600,7 +1600,8 @@ void WebDriverBiDi::browsing_context_reload(JsonObject const& params, CommandRes
         previous_waiter->on_complete(Web::WebDriver::Error::from_code(Web::WebDriver::ErrorCode::UnknownError, "Navigation was canceled"sv));
     auto navigation_id = Utf16String::from_utf8(generate_random_uuid());
     m_reload_waiters.set(traversable.id(), { navigation_id, wait_condition, move(on_complete) });
-    traversable.view()->reload_for_webdriver_bidi(ignore_cache ? BypassCache::Yes : BypassCache::No, move(navigation_id));
+    if (!traversable.view()->reload_for_webdriver_bidi(ignore_cache ? BypassCache::Yes : BypassCache::No, navigation_id))
+        reload_did_not_apply(traversable, navigation_id);
 }
 
 static constexpr double MAXIMUM_DEVICE_VIEWPORT_DIMENSION = 16384;

@@ -206,7 +206,13 @@ ViewImplementation::~ViewImplementation()
 
 pid_t ViewImplementation::web_content_pid() const
 {
-    return page().client().pid();
+    if (!has_traversable())
+        return 0;
+    if (auto displayed_page = traversable().display_page()) {
+        if (auto const* connection = displayed_page->routed_connection())
+            return connection->pid();
+    }
+    return 0;
 }
 
 CanonicalTraversable& ViewImplementation::traversable() const
@@ -531,12 +537,15 @@ void ViewImplementation::set_hosts_remote_layer(bool hosts_remote_layer)
     }
     m_remote_layer_id = remote_layer->id;
     update_remote_layer_fit();
-    Application::the().show_context_in_remote_layer(remote_layer->id, page().compositor_context_id());
+    if (page().is_open())
+        Application::the().show_context_in_remote_layer(remote_layer->id, page().compositor_context_id());
     did_create_remote_layer(remote_layer->host_handle);
 }
 
 void ViewImplementation::take_frame_snapshot(Function<void(Optional<Gfx::ShareableBitmap>)> callback)
 {
+    if (!page().is_open())
+        return callback({});
     Application::the().take_frame_snapshot(page().compositor_context_id(), move(callback));
 }
 
@@ -579,7 +588,7 @@ void ViewImplementation::set_scales_frames_to_fit(bool scales_frames_to_fit)
         return;
 
     m_scales_frames_to_fit = scales_frames_to_fit;
-    if (has_traversable())
+    if (has_traversable() && page().is_open())
         Application::the().update_compositor_context_scales_frames_to_fit(page().compositor_context_id(), scales_frames_to_fit);
     update_remote_layer_fit();
 }
@@ -631,7 +640,8 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
         return;
 
     traversable().set_system_visibility_state(visibility_state);
-    Application::the().update_compositor_context_visibility(page().compositor_context_id(), visibility_state);
+    if (page().is_open())
+        Application::the().update_compositor_context_visibility(page().compositor_context_id(), visibility_state);
     report_permission_presence();
 
     if (visibility_state == Web::HTML::VisibilityState::Visible) {
@@ -878,7 +888,8 @@ void ViewImplementation::set_presents_from_cpu_memory(bool presents_from_cpu_mem
         return;
 
     m_presents_from_cpu_memory = presents_from_cpu_memory;
-    Application::the().update_compositor_context_presents_from_cpu_memory(page().compositor_context_id(), presents_from_cpu_memory);
+    if (page().is_open())
+        Application::the().update_compositor_context_presents_from_cpu_memory(page().compositor_context_id(), presents_from_cpu_memory);
 }
 
 void ViewImplementation::set_has_system_focus(bool has_system_focus)
@@ -900,7 +911,11 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
 
     if (auto const& fetch_client = navigation.source_snapshot_params.fetch_client; local_file_access.has<Empty>() && fetch_client.has_value())
         local_file_access = WebContentClient::local_file_access_of_process_hosting(fetch_client->id);
-    prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation), local_file_access });
+    if (navigation.url.scheme() != "javascript"sv && !prepare_for_navigation_after_crash(NavigationToRetry { navigation.url, prepare_navigation_to_retry(navigation), local_file_access })) {
+        if (auto* bidi = WebDriverBiDi::the())
+            bidi->navigation_failed(traversable(), { .id = navigation.navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = navigation.url });
+        return;
+    }
     m_last_stopped_navigation.clear();
     if (navigation.url.scheme() != "javascript"sv) {
         if (navigation.url.fragment().has_value() && navigation.url.fragment()->contains(":~:"sv))
@@ -968,7 +983,8 @@ void ViewImplementation::load_html(StringView html)
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    prepare_for_navigation_after_crash();
+    if (!prepare_for_navigation_after_crash())
+        return;
     m_last_stopped_navigation.clear();
     traversable().navigate(URL::about_srcdoc(), Utf16String::from_utf8(html));
     if (traversable().has_uncommitted_navigation())
@@ -1038,37 +1054,35 @@ void ViewImplementation::answer_certificate_warning(Badge<CertificateUI>, URL::U
     load(move(navigation));
 }
 
-void ViewImplementation::reload(BypassCache bypass_cache)
+bool ViewImplementation::reload(BypassCache bypass_cache)
 {
     m_history_visit_transition_for_next_load = HistoryVisitTransition::Reload;
 
     // A load stopped before its document was activated is loaded again, rather than the document it was to replace.
-    if (m_last_stopped_navigation.has_value()) {
-        retry_navigation(m_last_stopped_navigation.release_value(), Web::Bindings::NavigationHistoryBehavior::Replace);
-        return;
-    }
+    if (m_last_stopped_navigation.has_value())
+        return retry_navigation(m_last_stopped_navigation.release_value(), Web::Bindings::NavigationHistoryBehavior::Replace);
 
-    if (m_crash_state.has_value() && m_crash_state->navigation_to_retry.has_value()) {
-        retry_navigation(m_crash_state->navigation_to_retry.release_value(), Web::Bindings::NavigationHistoryBehavior::Auto);
-        return;
-    }
+    if (m_crash_state.has_value() && m_crash_state->navigation_to_retry.has_value())
+        return retry_navigation(*m_crash_state->navigation_to_retry, Web::Bindings::NavigationHistoryBehavior::Auto);
 
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
+    if (!prepare_for_navigation_after_crash())
+        return false;
     set_loading_state(true);
     if (m_crash_state.has_value()) {
-        prepare_for_navigation_after_crash();
         recover_current_session_history_entry_with_history_operation();
-        return;
+        return true;
     }
 
     traversable().reload(bypass_cache);
     update_navigation_action_state();
     dump_session_history("reload-mark-current-entry-reload-pending"sv);
+    return true;
 }
 
-void ViewImplementation::reload_for_webdriver_bidi(BypassCache bypass_cache, Utf16String navigation_id)
+bool ViewImplementation::reload_for_webdriver_bidi(BypassCache bypass_cache, Utf16String navigation_id)
 {
     m_history_visit_transition_for_next_load = HistoryVisitTransition::Reload;
     if (on_before_browser_initiated_navigation)
@@ -1076,11 +1090,13 @@ void ViewImplementation::reload_for_webdriver_bidi(BypassCache bypass_cache, Utf
 
     // NB: BiDi reloads the active document, rather than retrying a stopped or failed navigation.
     m_last_stopped_navigation.clear();
-    prepare_for_navigation_after_crash();
+    if (!prepare_for_navigation_after_crash())
+        return false;
     set_loading_state(true);
     traversable().reload(bypass_cache, move(navigation_id));
     update_navigation_action_state();
     dump_session_history("reload-mark-current-entry-reload-pending"sv);
+    return true;
 }
 
 void ViewImplementation::stop_loading()
@@ -1113,7 +1129,7 @@ void ViewImplementation::did_end_uncommitted_navigation(StringView reason)
     dump_session_history(reason);
 }
 
-void ViewImplementation::traverse_the_history_by_delta(
+bool ViewImplementation::traverse_the_history_by_delta(
     int delta,
     CheckForCancelation check_for_cancelation,
     Function<void()> on_ready)
@@ -1121,8 +1137,18 @@ void ViewImplementation::traverse_the_history_by_delta(
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    prepare_for_navigation_after_crash();
+    if (m_crash_state.has_value()) {
+        bool will_traverse = page().is_open();
+        if (!will_traverse) {
+            auto const& history = traversable().session_history();
+            auto target_index = static_cast<i64>(history.current_used_step_index()) + delta;
+            will_traverse = delta != 0 && target_index >= 0 && static_cast<u64>(target_index) < history.used_steps().size();
+        }
+        if (will_traverse && !prepare_for_navigation_after_crash())
+            return false;
+    }
     traversable().traverse_the_history_by_delta(delta, check_for_cancelation, move(on_ready));
+    return true;
 }
 
 void ViewImplementation::traverse_the_history_to_step(
@@ -1133,7 +1159,11 @@ void ViewImplementation::traverse_the_history_to_step(
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    prepare_for_navigation_after_crash();
+    if (m_crash_state.has_value()) {
+        auto const& history = traversable().session_history();
+        if ((page().is_open() || (step != history.current_step() && history.used_steps().contains_slow(step))) && !prepare_for_navigation_after_crash())
+            return;
+    }
     traversable().traverse_the_history_to_step(step, check_for_cancelation, move(on_ready));
 }
 
@@ -1367,6 +1397,11 @@ static constexpr auto longest_user_activation_delivery = AK::Duration::from_seco
 
 void ViewImplementation::enqueue_input_event(Web::InputEvent event)
 {
+    if (!page().is_open()) {
+        handle_input_event_result(event, Web::EventResult::Dropped);
+        return;
+    }
+
     // NB: A pinch event's scale delta must be finite to be sent over IPC. Drop a pinch event the platform gave us
     //     with a scale delta that is not finite.
     if (auto const* pinch_event = event.get_pointer<Web::PinchEvent>(); pinch_event && !isfinite(pinch_event->scale_delta))
@@ -1711,6 +1746,11 @@ void ViewImplementation::did_finish_handling_input_event(Badge<WebContentPage>, 
         pending.endpoint->give_user_activation();
     }
 
+    handle_input_event_result(event, event_result);
+}
+
+void ViewImplementation::handle_input_event_result(Web::InputEvent const& event, Web::EventResult event_result)
+{
     // A view can decide what a mouse event goes on to do by whether the page handled it, such as whether the page
     // claimed the press that starts a drag.
     if (auto const* mouse_event = event.get_pointer<Web::MouseEvent>()) {
@@ -2109,6 +2149,8 @@ Optional<Core::SharedVersion> ViewImplementation::document_cookie_version(URL::U
 
 NonnullRefPtr<Core::Promise<ByteString>> ViewImplementation::selected_text()
 {
+    if (!page().is_open())
+        return Core::Promise<ByteString>::resolved(ByteString {});
     auto promise = Core::Promise<ByteString>::construct();
     auto request_id = m_next_selection_request_id++;
     m_pending_selected_text_requests.set(request_id, promise);
@@ -2127,6 +2169,8 @@ void ViewImplementation::did_receive_selected_text(Badge<WebContentPage>, u64 re
 
 NonnullRefPtr<Core::Promise<ByteString>> ViewImplementation::cut_selected_text()
 {
+    if (!page().is_open())
+        return Core::Promise<ByteString>::resolved(ByteString {});
     auto promise = Core::Promise<ByteString>::construct();
     auto request_id = m_next_selection_request_id++;
     m_pending_cut_selected_text_requests.set(request_id, promise);
@@ -2155,6 +2199,8 @@ NonnullRefPtr<Core::Promise<Optional<String>>> ViewImplementation::selected_text
 
 NonnullRefPtr<Core::Promise<Optional<DictionaryLookup>>> ViewImplementation::selected_text_for_dictionary_lookup()
 {
+    if (!page().is_open())
+        return Core::Promise<Optional<DictionaryLookup>>::resolved(Optional<DictionaryLookup> {});
     auto promise = Core::Promise<Optional<DictionaryLookup>>::construct();
     auto request_id = m_next_selection_request_id++;
     m_pending_selected_text_for_lookup_requests.set(request_id, promise);
@@ -2185,6 +2231,8 @@ void ViewImplementation::did_receive_selected_text_for_lookup(Badge<WebContentPa
 
 NonnullRefPtr<Core::Promise<bool>> ViewImplementation::select_word_for_dictionary_lookup(Gfx::IntPoint widget_position)
 {
+    if (!page().is_open())
+        return Core::Promise<bool>::resolved(false);
     auto promise = Core::Promise<bool>::construct();
     auto request_id = m_next_selection_request_id++;
     m_pending_select_word_for_dictionary_lookup_requests.set(request_id, promise);
@@ -2409,7 +2457,7 @@ void ViewImplementation::node_picker_cancel()
 
 void ViewImplementation::request_node_picker_hit_test(NodePickerRequestType type, Web::DevicePixelPoint position)
 {
-    if (!m_node_picker_active)
+    if (!m_node_picker_active || !page().is_open())
         return;
 
     auto request_id = m_next_node_hit_test_request_id++;
@@ -2496,6 +2544,8 @@ void ViewImplementation::inspect_current_flexbox(Web::UniqueNodeID node_id, bool
 
 void ViewImplementation::inspect_indexed_database_storage(DevTools::DevToolsDelegate::OnIndexedDBInspectionComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_indexed_database_inspection_request_id++;
     m_pending_indexed_database_inspection_requests.set(request_id, move(on_complete));
     page().async_inspect_indexed_database_storage(request_id);
@@ -2503,6 +2553,8 @@ void ViewImplementation::inspect_indexed_database_storage(DevTools::DevToolsDele
 
 void ViewImplementation::inspect_indexed_database_objects(String const& host, Optional<JsonArray> names, JsonObject options, DevTools::DevToolsDelegate::OnIndexedDBInspectionComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_indexed_database_inspection_request_id++;
     m_pending_indexed_database_inspection_requests.set(request_id, move(on_complete));
     if (names.has_value())
@@ -2513,6 +2565,8 @@ void ViewImplementation::inspect_indexed_database_objects(String const& host, Op
 
 void ViewImplementation::delete_indexed_database(String const& host, String const& name, DevTools::DevToolsDelegate::OnIndexedDBInspectionComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_indexed_database_inspection_request_id++;
     m_pending_indexed_database_inspection_requests.set(request_id, move(on_complete));
     page().async_delete_indexed_database(request_id, host, name);
@@ -2520,6 +2574,8 @@ void ViewImplementation::delete_indexed_database(String const& host, String cons
 
 void ViewImplementation::clear_indexed_database_object_store(String const& host, String const& name, DevTools::DevToolsDelegate::OnIndexedDBInspectionComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_indexed_database_inspection_request_id++;
     m_pending_indexed_database_inspection_requests.set(request_id, move(on_complete));
     page().async_clear_indexed_database_object_store(request_id, host, name);
@@ -2527,6 +2583,8 @@ void ViewImplementation::clear_indexed_database_object_store(String const& host,
 
 void ViewImplementation::delete_indexed_database_record(String const& host, String const& name, DevTools::DevToolsDelegate::OnIndexedDBInspectionComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_indexed_database_inspection_request_id++;
     m_pending_indexed_database_inspection_requests.set(request_id, move(on_complete));
     page().async_delete_indexed_database_record(request_id, host, name);
@@ -2548,6 +2606,8 @@ void ViewImplementation::did_receive_indexed_database_inspection(u64 request_id,
 
 void ViewImplementation::retrieve_devtools_sources(DevTools::DevToolsDelegate::OnSourcesReceived on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_devtools_sources_request_id++;
     on_received_devtools_sources.set(request_id, move(on_complete));
     page().async_list_devtools_sources(request_id);
@@ -2851,7 +2911,8 @@ void ViewImplementation::update_ui_overlays()
         m_latest_compositor_layers.clear();
         m_owners_of_visual_context_nodes = {};
     }
-    Application::the().update_compositor_ui_overlays(page().compositor_context_id(), overlays);
+    if (page().is_open())
+        Application::the().update_compositor_ui_overlays(page().compositor_context_id(), overlays);
 }
 
 static u64 key_of_visual_context_node(Compositing::VisualContextNodeKind kind, u32 index)
@@ -2999,6 +3060,8 @@ void ViewImplementation::update_debugger_blackboxing(Utf16String url, Vector<Deb
 
 void ViewImplementation::set_debugger_breakpoint(DebuggerBreakpointLocation location, DebuggerBreakpointOptions options, DevTools::DevToolsDelegate::OnDebuggerBreakpointOperationComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_debugger_breakpoint_request_id++;
     m_pending_debugger_breakpoint_requests.set(request_id, move(on_complete));
     page().async_set_debugger_breakpoint(request_id, move(location), move(options));
@@ -3006,6 +3069,8 @@ void ViewImplementation::set_debugger_breakpoint(DebuggerBreakpointLocation loca
 
 void ViewImplementation::remove_debugger_breakpoint(DebuggerBreakpointLocation location, DevTools::DevToolsDelegate::OnDebuggerBreakpointOperationComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_debugger_breakpoint_request_id++;
     m_pending_debugger_breakpoint_requests.set(request_id, move(on_complete));
     page().async_remove_debugger_breakpoint(request_id, move(location));
@@ -3027,6 +3092,8 @@ void ViewImplementation::did_complete_debugger_breakpoint_operation(u64 request_
 
 void ViewImplementation::retrieve_debugger_environments(u64 frame_id, DevTools::DevToolsDelegate::OnDebuggerEnvironmentsReceived on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_debugger_environments_request_id++;
     m_pending_debugger_environments_requests.set(request_id, move(on_complete));
     page().async_get_debugger_environments(request_id, frame_id);
@@ -3034,6 +3101,8 @@ void ViewImplementation::retrieve_debugger_environments(u64 frame_id, DevTools::
 
 void ViewImplementation::evaluate_javascript_in_debugger_frame(u64 frame_id, String const& source_text, DevTools::DevToolsDelegate::OnDebuggerEvaluationComplete on_complete)
 {
+    if (!page().is_open())
+        return on_complete("The displayed page is closed"_string);
     auto request_id = m_next_debugger_evaluation_request_id++;
     m_pending_debugger_evaluation_requests.set(request_id, move(on_complete));
     page().async_evaluate_javascript_in_debugger_frame(request_id, frame_id, Utf16String::from_utf8(source_text));
@@ -3041,6 +3110,8 @@ void ViewImplementation::evaluate_javascript_in_debugger_frame(u64 frame_id, Str
 
 void ViewImplementation::retrieve_debugger_object_properties(u64 object_id, DebuggerObjectScope scope, DevTools::DevToolsDelegate::OnDebuggerObjectPropertiesReceived on_complete)
 {
+    if (!page().is_open())
+        return on_complete("The displayed page is closed"_string);
     auto request_id = m_next_debugger_object_properties_request_id++;
     m_pending_debugger_object_properties_requests.set(request_id, move(on_complete));
     page().async_get_debugger_object_properties(request_id, object_id, scope);
@@ -3048,6 +3119,8 @@ void ViewImplementation::retrieve_debugger_object_properties(u64 object_id, Debu
 
 void ViewImplementation::retrieve_debugger_source_positions(Web::HTML::ScriptRegistryIdentifier source_id, DevTools::DevToolsDelegate::OnDebuggerSourcePositionsReceived on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_debugger_source_positions_request_id++;
     m_pending_debugger_source_positions_requests.set(request_id, move(on_complete));
     page().async_get_debugger_source_positions(request_id, source_id);
@@ -3064,6 +3137,8 @@ void ViewImplementation::answer_pending_console_input_completions()
 
 void ViewImplementation::complete_js_console_input(String const& input, DevTools::DevToolsDelegate::OnConsoleInputCompleted on_complete)
 {
+    if (!page().is_open())
+        return on_complete(DevTools::DevToolsDelegate::ConsoleInputCompletion {});
     auto request_id = m_next_js_console_completion_request_id++;
     on_completed_js_console_input.set(request_id, move(on_complete));
     page().async_complete_js_console_input(request_id, input);
@@ -3071,6 +3146,8 @@ void ViewImplementation::complete_js_console_input(String const& input, DevTools
 
 void ViewImplementation::resolve_dom_node_url(Optional<Web::UniqueNodeID> node_id, String const& url, DevTools::DevToolsDelegate::OnResolvedURLReceived on_complete)
 {
+    if (!page().is_open())
+        return on_complete(Error::from_string_literal("The displayed page is closed"));
     auto request_id = m_next_resolve_dom_node_url_request_id++;
     on_resolved_dom_node_url.set(request_id, move(on_complete));
     page().async_resolve_dom_node_url(request_id, node_id, url);
@@ -3279,7 +3356,8 @@ void ViewImplementation::debug_request(ByteString const& request, ByteString con
     if (request == "dump-session-history"sv)
         dump_session_history("debug-request"sv, SessionHistoryDumpMode::Always);
     if (request == "dump-site-isolation-process-tree"sv) {
-        dbgln("{}", page().dump_process_tree());
+        if (page().is_open())
+            dbgln("{}", page().dump_process_tree());
         return;
     }
 
@@ -3335,7 +3413,8 @@ void ViewImplementation::alert_closed()
 
 void ViewImplementation::before_unload_closed(bool accepted)
 {
-    page().routed_proxy()->async_before_unload_closed(page().id(), accepted);
+    if (auto* proxy = page().routed_proxy())
+        proxy->async_before_unload_closed(page().id(), accepted);
 }
 
 void ViewImplementation::confirm_closed(bool accepted)
@@ -3718,7 +3797,7 @@ void ViewImplementation::handle_resize()
 
     // The page forwards its new size to the compositor once it has laid it out. Until then, scaling frames to fit needs
     // the compositor to keep presenting them whole at the size they were laid out for.
-    if (!m_scales_frames_to_fit)
+    if (!m_scales_frames_to_fit && page().is_open())
         Application::the().update_compositor_viewport(page().compositor_context_id(), viewport_size().to_type<int>(), m_device_pixel_ratio, Compositing::WindowResizingInProgress::Yes);
 
     if (m_debugger_paused) {
@@ -4245,14 +4324,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
             request->on_complete(false);
     }
 
-    // Screenshot and page info requests went to the outgoing page, so only it could answer them.
-    if (auto pending_screenshot = move(m_pending_screenshot))
-        pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
-    if (auto pending_info_request = move(m_pending_info_request))
-        pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
-
-    // So did console input completion requests.
-    answer_pending_console_input_completions();
+    reject_requests_to_replaced_page();
 
     auto& page = this->page();
     if (previous_page) {
@@ -4503,7 +4575,7 @@ void ViewImplementation::did_complete_webdriver_content_command(WebContentPage& 
 
     if (is_running_command(m_pending_webdriver_crash_commands)) {
         // WebContent acknowledges the command before its deferred process exit. Keep the command pending until the
-        // crash handler has obtained the page standing in for the crashed document and started session-history recovery.
+        // crash handler has updated the view and, when applicable, started session-history recovery.
         if (response.is_error()) {
             m_pending_webdriver_crash_commands.remove(command_id);
             complete_webdriver_input_command(command_id, move(response));
@@ -4518,6 +4590,11 @@ void ViewImplementation::did_complete_webdriver_content_command(WebContentPage& 
 }
 
 void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
+{
+    complete_browsing_context_close();
+}
+
+void ViewImplementation::complete_browsing_context_close()
 {
     discard_webdriver_input_commands();
     reject_pending_selection_requests();
@@ -4594,11 +4671,13 @@ Optional<ViewImplementation&> ViewImplementation::find_view_by_handle(StringView
     return {};
 }
 
-void ViewImplementation::load_for_webdriver_navigation(URL::URL const& url)
+bool ViewImplementation::load_for_webdriver_navigation(URL::URL const& url)
 {
     auto navigation = traversable().prepare_navigation(url);
-    prepare_for_navigation_after_crash(NavigationToRetry { url, prepare_navigation_to_retry(navigation), UserSelectedLocalFile {} });
+    if (url.scheme() != "javascript"sv && !prepare_for_navigation_after_crash(NavigationToRetry { url, prepare_navigation_to_retry(navigation), UserSelectedLocalFile {} }))
+        return false;
     traversable().begin_navigation(move(navigation), {}, UserSelectedLocalFile {});
+    return true;
 }
 
 void ViewImplementation::did_start_webdriver_navigation()
@@ -4699,7 +4778,7 @@ JsonValue ViewImplementation::webdriver_session_history() const
     serialized.set("currentURL"sv, url().serialize());
     serialized.set("displayedURL"sv, m_displayed_url.serialize());
     serialized.set("title"sv, m_title.to_utf8());
-    serialized.set("webContentProcessID"sv, page().client().pid());
+    serialized.set("webContentProcessID"sv, web_content_pid());
     serialized.set("backButtonEnabled"sv, m_can_navigate_back);
     serialized.set("forwardButtonEnabled"sv, m_can_navigate_forward);
     serialized.set("crashOverlayActive"sv, crash_overlay_active());
@@ -4769,6 +4848,10 @@ SessionHistorySnapshot ViewImplementation::session_history_snapshot() const
 ErrorOr<void> ViewImplementation::restore_session_history_from_snapshot(SessionHistorySnapshot snapshot)
 {
     TRY(traversable().restore_session_history_from_ui_snapshot(move(snapshot)));
+    if (m_crash_state.has_value())
+        m_crash_state->navigation_to_retry.clear();
+    if (!prepare_for_navigation_after_crash())
+        return Error::from_string_literal("Could not replace crashed WebContent");
 
     reconstruct_current_session_history_entry_with_history_operation("restored-session-history-from-ui-snapshot"sv);
     update_navigation_action_state();
@@ -5056,7 +5139,20 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
         m_repeated_crash_timer->restart();
     }
 
-    respawn_web_content_process_after_crash();
+    fail_pending_debugger_requests();
+    if (m_debugger_paused) {
+        set_debugger_paused(false);
+        if (on_debugger_resumed)
+            on_debugger_resumed();
+    }
+    m_debugger_overlay_pointer_state.reset();
+    // A queued test-state reset awaiting the crashed process's reply can never complete.
+    if (auto queue_promise = move(m_pending_test_state_reset_queue_promise))
+        queue_promise->resolve({});
+    cancel_all_native_geolocation_requests();
+    m_backing_stores->clear_backup();
+    if (recovery_mode != RecoveryMode::ShowOverlay)
+        MUST(respawn_web_content_process_after_crash());
 
     // A repeatedly crashing headless page is left dormant so the next WebDriver test or explicit navigation can
     // proceed without feeding an automatic restore loop. So is a page that was ended for its memory use, because
@@ -5066,6 +5162,16 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
         recover_current_session_history_entry_with_history_operation();
     } else if (recovery_mode == RecoveryMode::ShowOverlay) {
         traversable().abandon_history_operations();
+        // Keep the closed page as a placeholder for the view while no process hosts its document.
+        traversable().set_page_standing_in_for_lost_document({}, page());
+        m_backing_stores->clear();
+        m_pending_node_picker_requests.clear();
+        m_inspect_element_hit_test_request_id.clear();
+        reject_requests_to_replaced_page();
+        auto make_error = [] { return Error::from_string_literal("The displayed page is closed"); };
+        fail_pending_debugger_request_map(m_pending_indexed_database_inspection_requests, nullptr, make_error);
+        fail_pending_debugger_request_map(on_received_devtools_sources, nullptr, make_error);
+        fail_pending_debugger_request_map(on_resolved_dom_node_url, nullptr, make_error);
         set_crash_state(CrashState {
             .failed_url = move(failed_url),
             .navigation_to_retry = move(navigation_to_retry),
@@ -5079,24 +5185,24 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
         complete_webdriver_input_command(command.key, JsonValue {});
 }
 
-void ViewImplementation::respawn_web_content_process_after_crash()
+void ViewImplementation::reject_requests_to_replaced_page()
 {
-    // Nothing answers the crashed page's requests.
-    fail_pending_debugger_requests();
-    reject_pending_selection_requests();
-    // A queued test-state reset awaiting the crashed process's reply can never complete.
-    if (auto queue_promise = move(m_pending_test_state_reset_queue_promise))
-        queue_promise->resolve({});
-    cancel_all_native_geolocation_requests();
-    // Don't keep a stale backup bitmap around.
-    m_backing_stores->clear_backup();
+    // These requests went to the outgoing page, so only it could answer them.
+    if (auto pending_screenshot = move(m_pending_screenshot))
+        pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
+    if (auto pending_info_request = move(m_pending_info_request))
+        pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
+    answer_pending_console_input_completions();
+}
 
+ErrorOr<void> ViewImplementation::respawn_web_content_process_after_crash()
+{
     // The tab is displayed by a page of a new process, standing in for the document the crashed process destroyed
     // until a document activates in the tab: the traversal recovering the tab populates one in that page.
-    // FIXME: Fail the tab, rather than crashing the whole application, if no process can be launched.
-    auto page = MUST(traversable().obtain_page_to_host_traversable({}));
+    auto page = TRY(traversable().obtain_page_to_host_traversable({}));
     traversable().set_page_standing_in_for_lost_document({}, page);
     display_page_changed({});
+    return {};
 }
 
 Optional<ViewImplementation::NavigationToRetry> ViewImplementation::navigation_to_retry_for_ongoing_navigation() const
@@ -5109,24 +5215,36 @@ Optional<ViewImplementation::NavigationToRetry> ViewImplementation::navigation_t
     return NavigationToRetry { navigation->url, navigation->retry, navigation->local_file_access };
 }
 
-void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings::NavigationHistoryBehavior history_handling)
+bool ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
+    if (!prepare_for_navigation_after_crash(retry))
+        return false;
     if (!retry.navigation.has_value()) {
         load(traversable().prepare_navigation(retry.url, {}, history_handling), move(retry.local_file_access));
-        return;
+        return true;
     }
     auto navigation = retry.navigation.release_value();
     navigation.history_handling = history_handling;
     load(move(navigation), move(retry.local_file_access));
+    return true;
 }
 
-void ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry)
+bool ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry)
 {
     if (!m_crash_state.has_value())
-        return;
+        return true;
+    if (!page().is_open()) {
+        if (auto result = respawn_web_content_process_after_crash(); result.is_error()) {
+            dbgln("Could not replace crashed WebContent: {}", result.error());
+            set_loading_state(false);
+            complete_webdriver_navigation();
+            return false;
+        }
+    }
 
     m_crash_state->navigation_to_retry = move(navigation_to_retry);
     m_crash_state->recovery_started = true;
+    return true;
 }
 
 void ViewImplementation::set_crash_state(Optional<CrashState> state)
@@ -5544,6 +5662,8 @@ static void report_saved_screenshot(Core::Promise<LexicalPath>& screenshot)
 
 NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_screenshot(ScreenshotType type)
 {
+    if (!page().is_open())
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("The displayed page is closed"));
     if (m_pending_screenshot) {
         // For simplicity, only allow taking one screenshot at a time for now. Revisit if we need
         // to allow spamming screenshot requests for some reason.
@@ -5585,6 +5705,8 @@ void ViewImplementation::save_screenshot(Gfx::Bitmap const& bitmap)
 
 NonnullRefPtr<Core::Promise<LexicalPath>> ViewImplementation::take_dom_node_screenshot(Web::UniqueNodeID node_id)
 {
+    if (!page().is_open())
+        return Core::Promise<LexicalPath>::rejected(Error::from_string_literal("The displayed page is closed"));
     auto promise = Core::Promise<LexicalPath>::construct();
 
     if (m_pending_screenshot) {
@@ -5621,6 +5743,8 @@ void ViewImplementation::did_receive_screenshot(Badge<WebContentPage>, Gfx::Shar
 
 NonnullRefPtr<Core::Promise<String>> ViewImplementation::request_internal_page_info(PageInfoType type)
 {
+    if (!page().is_open())
+        return Core::Promise<String>::rejected(Error::from_string_literal("The displayed page is closed"));
     auto promise = Core::Promise<String>::construct();
 
     if (m_pending_info_request) {
@@ -5896,12 +6020,13 @@ void ViewImplementation::request_text_fragment_url(Optional<u64> generation_id)
     m_pending_text_fragment_url_request_id.clear();
     // NB: The link of an earlier context menu goes before the new menu is asked for, as the link can come first.
     did_make_link_to_highlight({});
-    if (!generation_id.has_value())
+    auto* connection = page().routed_connection();
+    if (!connection || !generation_id.has_value())
         return;
 
     auto request_id = m_next_text_fragment_url_request_id++;
     m_pending_text_fragment_url_request_id = request_id;
-    page().client().async_generate_text_fragment_url(page().id(), request_id, *generation_id);
+    connection->async_generate_text_fragment_url(page().id(), request_id, *generation_id);
 }
 
 void ViewImplementation::did_generate_text_fragment_url(u64 request_id, Optional<URL::URL> url)
@@ -6052,6 +6177,11 @@ void ViewImplementation::remove_navigation_listener(u64 listener_id)
 
 void ViewImplementation::request_close()
 {
+    if (!page().is_open()) {
+        force_close();
+        return;
+    }
+
     if (m_debugger_paused) {
         resume_debugger(DebuggerResumeMode::Continue);
         set_debugger_paused(false);
@@ -6067,11 +6197,30 @@ void ViewImplementation::request_close()
 
 void ViewImplementation::force_close()
 {
-    page().async_force_close();
+    if (page().is_open()) {
+        page().async_force_close();
+        return;
+    }
+
+    Core::deferred_invoke([view_id = m_view_id] {
+        auto view = find_view_by_id(view_id);
+        if (!view.has_value())
+            return;
+        if (view->page().is_open()) {
+            view->force_close();
+            return;
+        }
+        auto weak_view = view->make_weak_ptr();
+        view->complete_browsing_context_close();
+        if (weak_view && weak_view->on_close)
+            weak_view->on_close();
+    });
 }
 
 void ViewImplementation::request_close_preflight(Function<void(bool)> on_complete)
 {
+    if (!page().is_open())
+        return on_complete(true);
     auto request_id = m_next_close_preflight_request_id++;
     auto page_id = page().id();
     m_pending_close_preflight_requests.set(request_id, { page_id, move(on_complete) });
@@ -6086,6 +6235,13 @@ void ViewImplementation::did_complete_close_preflight(Badge<WebContentPage>, u64
 
 Function<void()> ViewImplementation::prepare_for_close_without_prompting()
 {
+    if (!page().is_open()) {
+        return [view = make_weak_ptr()] {
+            if (view)
+                view->force_close();
+        };
+    }
+
     if (m_debugger_paused) {
         resume_debugger(DebuggerResumeMode::Continue);
         set_debugger_paused(false);

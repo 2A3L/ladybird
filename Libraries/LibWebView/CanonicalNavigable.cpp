@@ -303,6 +303,10 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
     // NB: The page hosting navigable's active document, or standing in for it, runs the unload check and population's
     //     first steps.
     auto worker = traversable.page_hosting(*this);
+    if ((!worker || !worker->is_open()) && is_top_level_traversable()) {
+        if (auto view = traversable.view(); view.has_value() && view->prepare_for_navigation_after_crash())
+            worker = traversable.page_hosting(*this);
+    }
     if (!worker || !worker->is_open()) {
         clear_ongoing_navigation();
         if (auto* webdriver_bidi = WebDriverBiDi::the())
@@ -928,7 +932,7 @@ static RefPtr<WebContentClient> lowest_process_hosting_only_tabs_like(CanonicalD
 RefPtr<WebContentClient> CanonicalNavigable::process_to_host_for_site_isolation(CanonicalDocument const& document, Optional<URL::Origin> const& initiator_origin) const
 {
     RefPtr<WebContentPage> page_holding_navigable = parent() ? reporting_page() : top_level_traversable().page_hosting(*this);
-    RefPtr<WebContentClient> process_holding_navigable = page_holding_navigable ? &page_holding_navigable->client() : nullptr;
+    RefPtr<WebContentClient> process_holding_navigable = page_holding_navigable ? page_holding_navigable->routed_connection() : nullptr;
 
     // An agent runs in one process: its documents go where it is hosted.
     if (auto process = document.relevant_global_object().agent().hosting_process())

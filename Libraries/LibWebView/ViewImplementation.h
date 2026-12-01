@@ -136,6 +136,7 @@ class WEBVIEW_API ViewImplementation
     , public Weakable<ViewImplementation> {
     friend class WebContentClient;
     friend class WebContentPage;
+    friend class CanonicalNavigable;
     friend class CanonicalTraversable;
 
 public:
@@ -307,8 +308,8 @@ public:
     void set_next_history_visit_transition(HistoryVisitTransition transition) { m_history_visit_transition_for_next_load = transition; }
     void load_html(StringView);
 
-    void reload(BypassCache = BypassCache::No);
-    void reload_for_webdriver_bidi(BypassCache, Utf16String navigation_id);
+    bool reload(BypassCache = BypassCache::No);
+    bool reload_for_webdriver_bidi(BypassCache, Utf16String navigation_id);
     void stop_loading();
     bool is_loading() const { return m_is_loading; }
 
@@ -323,7 +324,7 @@ public:
         URL::URL url;
     };
     static Web::UIEvents::KeyModifier history_traversal_key_modifier();
-    void traverse_the_history_by_delta(
+    bool traverse_the_history_by_delta(
         int delta,
         CheckForCancelation = CheckForCancelation::Yes,
         Function<void()> on_ready = nullptr);
@@ -608,7 +609,7 @@ public:
     void record_reported_session_history_for_testing(Badge<WebContentPage>);
     String reported_session_history_for_testing(Badge<WebContentPage>) const;
     void did_start_webdriver_navigation();
-    void load_for_webdriver_navigation(URL::URL const&);
+    bool load_for_webdriver_navigation(URL::URL const&);
     String ui_process_session_history_for_testing(Badge<WebContentPage>) const;
     JsonValue webdriver_session_history() const;
     void wait_for_webdriver_navigation_completion(Optional<u64> page_load_timeout, Function<void(Web::WebDriver::Response)>);
@@ -959,13 +960,16 @@ protected:
         LocalFileAccess local_file_access {};
     };
     Optional<NavigationToRetry> navigation_to_retry_for_ongoing_navigation() const;
-    void retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
+    bool retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
 
     struct CrashState;
     void handle_web_content_process_crash(WebContentCrashReason);
     void did_save_crash_report(ByteString report_name);
-    void respawn_web_content_process_after_crash();
-    void prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry = {});
+    ErrorOr<void> respawn_web_content_process_after_crash();
+    bool prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry = {});
+    void reject_requests_to_replaced_page();
+    void complete_browsing_context_close();
+    void handle_input_event_result(Web::InputEvent const&, Web::EventResult);
     void set_crash_state(Optional<CrashState>);
 
     virtual void languages_changed() override;

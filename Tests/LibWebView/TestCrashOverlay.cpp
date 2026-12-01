@@ -10,6 +10,7 @@
 #include <AK/String.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/Promise.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
@@ -77,6 +78,11 @@ static void test_crash_overlay(bool bidi_reload_only)
     auto crash_and_wait_for_screen = [&] {
         view->debug_request("crash-current-page"sv);
         Core::EventLoop::current().spin_until([&] { return view->crash_overlay_active(); });
+        EXPECT_EQ(view->web_content_pid(), 0);
+        VERIFY(view->traverse_the_history_by_delta(0));
+        EXPECT_EQ(view->web_content_pid(), 0);
+        EXPECT(view->selected_text()->is_resolved());
+        EXPECT(view->take_screenshot(WebView::ViewImplementation::ScreenshotType::Full)->is_rejected());
         VERIFY(view->url() == failed_url);
         VERIFY(view->title() == "Failed page"_utf16);
         VERIFY(view->traversable().session_history().current_step() == history_step);
@@ -89,9 +95,11 @@ static void test_crash_overlay(bool bidi_reload_only)
         Core::EventLoop::current().spin_until([&] { return !view->crash_overlay_active(); });
         view->debug_request("crash-current-page"sv);
         Core::EventLoop::current().spin_until([&] { return view->crash_overlay_active(); });
+        EXPECT_EQ(view->web_content_pid(), 0);
         auto loads_before = loads_finished;
         load();
         Core::EventLoop::current().spin_until([&] { return loads_finished > loads_before; });
+        EXPECT_NE(view->web_content_pid(), 0);
     };
 
     auto check_bidi_reload = [&] {
@@ -105,7 +113,7 @@ static void test_crash_overlay(bool bidi_reload_only)
                 recovered_document_painted = true;
         };
         auto navigation_id = Utf16String::from_utf8(generate_random_uuid());
-        crash_and_load([view = view.ptr(), navigation_id] { view->reload_for_webdriver_bidi(WebView::BypassCache::No, navigation_id); });
+        crash_and_load([view = view.ptr(), navigation_id] { VERIFY(view->reload_for_webdriver_bidi(WebView::BypassCache::No, navigation_id)); });
         Core::EventLoop::current().spin_until([&] { return recovered_document_painted; });
         VERIFY(!view->crash_overlay_active());
         view->on_ready_to_paint = nullptr;
@@ -165,6 +173,14 @@ static void test_crash_overlay(bool bidi_reload_only)
     check_bidi_reload();
     VERIFY(evaluate("document.body.textContent === 'loaded-html'"sv).as_bool());
     VERIFY(session_history.used_step_count() == 5);
+
+    view->debug_request("crash-current-page"sv);
+    Core::EventLoop::current().spin_until([&] { return view->crash_overlay_active(); });
+    EXPECT_EQ(view->web_content_pid(), 0);
+    auto view_id = view->view_id();
+    view->prepare_for_close_without_prompting()();
+    Core::EventLoop::current().spin_until([&] { return !WebView::ViewImplementation::find_view_by_id(view_id).has_value(); });
+    EXPECT_EQ(view->web_content_pid(), 0);
     outln("PASS: native crash overlay state, reload and history");
 }
 
