@@ -751,6 +751,10 @@ void WebContentPage::close()
     }
     PictureInPictureManager::the().close_window(*this);
     NotificationManager::the().page_did_close(*this);
+    // The client keeps the closed page ID for late messages, but the page will never present these stores.
+    if (m_client && m_presented_backing_stores.has_value() && !m_presented_backing_stores->bitmap_ids.is_empty())
+        release_presented_bitmap(m_presented_backing_stores->bitmap_ids[0]);
+    m_presented_backing_stores.clear();
     m_is_open = false;
     WorkerAgentManager::the().revoke_invalid_cache_storage_grants();
     // NB: The process can outlive the page, for the shared workers it runs, or for other pages.
