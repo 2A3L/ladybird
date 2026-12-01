@@ -1648,7 +1648,12 @@ fn reconcile(
     }
     // NB: A new anonymous box that holds a kept box, at any depth, is not new as a whole: the kept box noted its move
     //     above.
-    let parents_in_plan: HashMap<NodeSlotId, NodeSlotId> = planned.iter().map(|row| (row.slot, row.parent)).collect();
+    let parents_in_plan = std::cell::LazyCell::new(|| {
+        planned
+            .iter()
+            .map(|row| (row.slot, row.parent))
+            .collect::<HashMap<NodeSlotId, NodeSlotId>>()
+    });
     let mut ancestors_of_kept_rows: HashSet<NodeSlotId> = HashSet::default();
     for row in planned.iter().filter(|row| row.role == PlannedRole::Kept) {
         let mut ancestor = row.parent;
