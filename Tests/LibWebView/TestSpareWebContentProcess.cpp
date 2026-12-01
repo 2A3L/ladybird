@@ -6,9 +6,11 @@
 
 #include "HeadlessTest.h"
 #include <AK/HashTable.h>
+#include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/System.h>
+#include <LibCore/Timer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/Application.h>
@@ -84,6 +86,53 @@ bool connection_to_web_content_process_is_open(pid_t pid)
     return is_open;
 }
 
+}
+
+TEST_CASE(initial_about_blank_can_navigate_srcdoc_in_fresh_and_spare_processes)
+{
+    Test::HeadlessTestEnvironment environment { "TestSpareWebContentProcess"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = load_theme();
+
+    bool first_tab_loaded_srcdoc = false;
+    bool spare_tab_loaded_srcdoc = false;
+    bool timed_out = false;
+    auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { timed_out = true; });
+    timer->start();
+
+    auto first_tab = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    Core::EventLoop::current().spin_until([&] { return app->has_spare_web_content_process() || timed_out; });
+    EXPECT(!timed_out);
+    if (timed_out)
+        return;
+    auto spare_pid = wait_for_spare_web_content_process(*app);
+    auto spare_tab = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    EXPECT_NE(first_tab->web_content_pid(), spare_pid);
+    EXPECT_EQ(spare_tab->web_content_pid(), spare_pid);
+
+    auto navigate_srcdoc = [](WebView::HeadlessWebView& tab, bool& loaded_srcdoc) {
+        tab.on_title_change = [&loaded_srcdoc](auto const& title) { loaded_srcdoc |= title == "initial-srcdoc-loaded"sv; };
+        // Request the initial document before running script in it, even if its load event already fired.
+        tab.on_received_dom_tree = [&tab](JsonObject) {
+            tab.run_javascript(R"js(
+                const frame = document.createElement("iframe");
+                frame.onload = () => {
+                    const child = frame.contentDocument;
+                    if (document.URL === "about:blank" && child?.URL === "about:srcdoc" && child.body.textContent === "srcdoc content")
+                        document.title = "initial-srcdoc-loaded";
+                };
+                frame.srcdoc = "<body>srcdoc content</body>";
+                document.body.append(frame);
+            )js"_string);
+        };
+        tab.inspect_dom_tree();
+    };
+    navigate_srcdoc(*first_tab, first_tab_loaded_srcdoc);
+    navigate_srcdoc(*spare_tab, spare_tab_loaded_srcdoc);
+
+    Core::EventLoop::current().spin_until([&] { return (first_tab_loaded_srcdoc && spare_tab_loaded_srcdoc) || timed_out; });
+    EXPECT(first_tab_loaded_srcdoc);
+    EXPECT(spare_tab_loaded_srcdoc);
 }
 
 TEST_CASE(spare_is_dropped_when_its_process_exits)
