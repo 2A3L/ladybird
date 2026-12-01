@@ -18,8 +18,24 @@ use crate::paint_enums::WindingRule;
 const VERSION: u8 = 1;
 const HEADER_SIZE: usize = 16;
 
-fn padded_to_four(size: usize) -> usize {
+const fn padded_to_four(size: usize) -> usize {
     size.div_ceil(4) * 4
+}
+
+fn header(fill_rule: WindingRule, counts: [usize; 3]) -> [u8; HEADER_SIZE] {
+    let mut bytes = [0; HEADER_SIZE];
+    bytes[..2].copy_from_slice(&[VERSION, fill_rule as u8]);
+    for (field, count) in bytes[4..].chunks_exact_mut(4).zip(counts) {
+        field.copy_from_slice(&(count as u32).to_le_bytes());
+    }
+    bytes
+}
+
+fn point_bytes(point: FloatPoint) -> [u8; 8] {
+    let mut bytes = [0; 8];
+    bytes[..4].copy_from_slice(&point.x.to_le_bytes());
+    bytes[4..].copy_from_slice(&point.y.to_le_bytes());
+    bytes
 }
 
 pub fn encode(geometry: &PathGeometry) -> Vec<u8> {
@@ -31,20 +47,69 @@ pub fn encode(geometry: &PathGeometry) -> Vec<u8> {
 
     let mut bytes =
         Vec::with_capacity(HEADER_SIZE + padded_to_four(verbs.len()) + points.len() * 8 + conic_weights.len() * 4);
-    bytes.extend_from_slice(&[VERSION, geometry.fill_rule() as u8, 0, 0]);
-    for count in [verbs.len(), points.len(), conic_weights.len()] {
-        bytes.extend_from_slice(&(count as u32).to_le_bytes());
-    }
+    bytes.extend_from_slice(&header(
+        geometry.fill_rule(),
+        [verbs.len(), points.len(), conic_weights.len()],
+    ));
     bytes.extend(verbs.iter().map(|verb| *verb as u8));
     bytes.resize(HEADER_SIZE + padded_to_four(verbs.len()), 0);
     for point in points {
-        bytes.extend_from_slice(&point.x.to_le_bytes());
-        bytes.extend_from_slice(&point.y.to_le_bytes());
+        bytes.extend_from_slice(&point_bytes(*point));
     }
     for weight in conic_weights {
         bytes.extend_from_slice(&weight.to_le_bytes());
     }
     bytes
+}
+
+const RECTANGLE_VERBS: [PathVerb; 5] = [
+    PathVerb::Move,
+    PathVerb::Line,
+    PathVerb::Line,
+    PathVerb::Line,
+    PathVerb::Line,
+];
+const RECTANGLE_POINTS_OFFSET: usize = HEADER_SIZE + padded_to_four(RECTANGLE_VERBS.len());
+const RECTANGLE_SIZE: usize = RECTANGLE_POINTS_OFFSET + RECTANGLE_VERBS.len() * 8;
+
+struct RectangleBytes {
+    bytes: [u8; RECTANGLE_SIZE],
+    length: usize,
+}
+
+impl AsRef<[u8]> for RectangleBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
+}
+
+pub(super) fn encode_rectangle_outline(x: f32, y: f32, width: f32, height: f32) -> impl AsRef<[u8]> {
+    let mut bytes = [0; RECTANGLE_SIZE];
+    let (right, bottom) = (x + width, y + height);
+    if ![x, y, right, bottom].into_iter().all(f32::is_finite) {
+        bytes[..HEADER_SIZE].copy_from_slice(&header(WindingRule::Nonzero, [0; 3]));
+        return RectangleBytes {
+            bytes,
+            length: HEADER_SIZE,
+        };
+    }
+
+    let points = [
+        FloatPoint { x, y },
+        FloatPoint { x: right, y },
+        FloatPoint { x: right, y: bottom },
+        FloatPoint { x, y: bottom },
+        FloatPoint { x, y },
+    ];
+    bytes[..HEADER_SIZE].copy_from_slice(&header(WindingRule::Nonzero, [RECTANGLE_VERBS.len(), points.len(), 0]));
+    bytes[HEADER_SIZE..HEADER_SIZE + RECTANGLE_VERBS.len()].copy_from_slice(&RECTANGLE_VERBS.map(|verb| verb as u8));
+    for (field, point) in bytes[RECTANGLE_POINTS_OFFSET..].chunks_exact_mut(8).zip(points) {
+        field.copy_from_slice(&point_bytes(point));
+    }
+    RectangleBytes {
+        bytes,
+        length: RECTANGLE_SIZE,
+    }
 }
 
 /// The path that the bytes describe, or None if they do not describe one: if the sizes do not match

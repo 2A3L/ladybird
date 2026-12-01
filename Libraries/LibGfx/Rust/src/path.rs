@@ -254,6 +254,11 @@ impl Path {
         encoding::encode(&self.geometry)
     }
 
+    /// Serializes an outline from its given origin back to that origin, with a line through each corner.
+    pub fn serialize_rectangle_outline(x: f32, y: f32, width: f32, height: f32) -> impl AsRef<[u8]> {
+        encoding::encode_rectangle_outline(x, y, width, height)
+    }
+
     /// The path that the bytes describe. Bytes that describe no path give an empty path.
     pub fn from_serialized_bytes(bytes: &[u8]) -> Path {
         Self::from_geometry(encoding::decode(bytes).unwrap_or_default())
@@ -358,6 +363,32 @@ mod tests {
 
     fn point(x: f32, y: f32) -> FloatPoint {
         FloatPoint { x, y }
+    }
+
+    #[test]
+    fn serialized_rectangle_outline_matches_path() {
+        for (x, y, width, height) in [
+            (1.25, 4.5, 200.75, 100.125),
+            (200.0, 300.0, -200.0, -150.0),
+            (-0.0, 0.0, 0.0, -0.0),
+            (0.5, 3.75, -6.125, 0.0),
+            (f32::MIN_POSITIVE, -f32::MIN_POSITIVE, 1.0, -1.0),
+            (f32::MAX, 0.0, f32::MAX, 1.0),
+            (0.0, -f32::MAX, 1.0, -f32::MAX),
+            (0.0, 0.0, f32::INFINITY, 1.0),
+            (0.0, f32::NAN, 10.0, 1.0),
+        ] {
+            let mut path = Path::new();
+            path.move_to(point(x, y));
+            path.line_to(point(x + width, y));
+            path.line_to(point(x + width, y + height));
+            path.line_to(point(x, y + height));
+            path.line_to(point(x, y));
+            assert_eq!(
+                Path::serialize_rectangle_outline(x, y, width, height).as_ref(),
+                path.serialize_to_bytes()
+            );
+        }
     }
 
     fn assert_approximately(actual: f32, expected: f32, tolerance: f32) {

@@ -46,7 +46,10 @@ impl<K: CanvasKind> RenderingContext2D<K> {
 
     /// https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-fillrect
     pub(crate) fn fill_rect(&self, _: &mut CallContext, x: f64, y: f64, w: f64, h: f64) -> WebIdlResult<()> {
-        self.fill_internal(&rect_path(float(x), float(y), float(w), float(h)), WindingRule::EvenOdd);
+        self.fill_internal(
+            || Path::serialize_rectangle_outline(float(x), float(y), float(w), float(h)),
+            WindingRule::EvenOdd,
+        );
         Ok(())
     }
 

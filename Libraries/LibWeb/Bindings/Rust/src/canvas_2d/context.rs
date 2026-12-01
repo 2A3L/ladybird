@@ -756,7 +756,11 @@ impl ContextState {
         state.current_compositing_and_blending_operator == CompositingAndBlendingOperator::SourceOver
     }
 
-    pub(crate) fn fill_internal(&self, path: &Path, winding_rule: WindingRule) {
+    pub(crate) fn fill_internal<Bytes: AsRef<[u8]>>(
+        &self,
+        serialize_path: impl FnOnce() -> Bytes,
+        winding_rule: WindingRule,
+    ) {
         if !self.recorder_is_ready() {
             return;
         }
@@ -767,12 +771,12 @@ impl ContextState {
             }
         }
 
-        let path_bytes = path.serialize_to_bytes();
+        let path_bytes = serialize_path();
         {
             let state = self.drawing_state();
             self.record(|recorder| {
                 let paint = paint_of(recorder, &state.fill_style, self.context_attributes.color_space);
-                recorder.fill_path(&path_bytes, &paint, winding_rule, &Self::compositing(&state));
+                recorder.fill_path(path_bytes.as_ref(), &paint, winding_rule, &Self::compositing(&state));
             });
         }
         self.did_draw();
