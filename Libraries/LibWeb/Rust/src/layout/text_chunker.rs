@@ -1387,7 +1387,6 @@ impl<'text> TextChunker<'text> {
             }
 
             let mut code_point = self.current_code_point();
-            let mut can_break_at_current_position = self.is_at_line_break_opportunity();
             let expected_font = self.expected_font_for(code_point);
             let mut pending = PendingChunk {
                 start: self.current_index,
@@ -1407,9 +1406,11 @@ impl<'text> TextChunker<'text> {
 
                     pending.broken_on_tab = true;
                     self.current_index = tab_chunk_end(self.text, self.current_index, self.break_after_preserved_tabs);
-                    can_break_at_current_position = self.is_at_line_break_opportunity();
                 }
 
+                // A break at the start could only commit an empty chunk.
+                let can_break_at_current_position =
+                    self.current_index != pending.start && self.is_at_line_break_opportunity();
                 let font_changes = !self.is_font_at_index(&self.expected_font_for(code_point), pending.font_index);
 
                 if font_changes
@@ -1490,7 +1491,6 @@ impl<'text> TextChunker<'text> {
 
                         // Otherwise, commit the whitespace!
                         self.current_index = self.next_chunk_boundary();
-                        can_break_at_current_position = self.is_at_line_break_opportunity();
                         let space_font = self.font_for_space(code_point);
                         let space_font_index = self.index_of_font(space_font);
                         if let Some(chunk) = self.try_commit_chunk(
@@ -1517,7 +1517,6 @@ impl<'text> TextChunker<'text> {
                 }
 
                 self.current_index = self.next_chunk_boundary();
-                can_break_at_current_position = self.is_at_line_break_opportunity();
             }
 
             if pending.start != self.text.len() {
