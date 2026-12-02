@@ -62,7 +62,6 @@ private:
     Mutex m_generic_font_cache_mutex;
     HashMap<GenericFont, FlyString> m_generic_font_cache;
     Vector<FlyString> m_symbol_font_names;
-    RefPtr<Gfx::Font> m_default_fixed_width_font;
     Optional<FlyString> m_system_font_family;
     bool m_is_layout_test_mode { false };
 };
