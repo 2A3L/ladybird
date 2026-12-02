@@ -240,15 +240,17 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
     }
 
     fn push_line_box(&self) {
-        self.context()
-            .line_data_mut()
-            .line_boxes
-            .push(line_box::LineBoxData::new(
-                self.direction,
-                // NB: Lines are laid out in the frame of their formatting context, where they run horizontally.
-                writing_mode::HORIZONTAL_TB,
-                self.context().current_line_start.get(),
-            ));
+        let mut line_data = self.context().line_data_mut();
+        // Avoid allocating four line boxes for a single-line formatting context.
+        if line_data.line_boxes.capacity() == 0 {
+            line_data.line_boxes.reserve_exact(1);
+        }
+        line_data.line_boxes.push(line_box::LineBoxData::new(
+            self.direction,
+            // NB: Lines are laid out in the frame of their formatting context, where they run horizontally.
+            writing_mode::HORIZONTAL_TB,
+            self.context().current_line_start.get(),
+        ));
     }
 
     fn ensure_last_line_index(&mut self) -> usize {
