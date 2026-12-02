@@ -106,9 +106,14 @@ TEST_CASE(initial_about_blank_can_navigate_srcdoc_in_fresh_and_spare_processes)
     if (timed_out)
         return;
     auto spare_pid = wait_for_spare_web_content_process(*app);
+    auto private_tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    EXPECT_NE(private_tab->web_content_pid(), spare_pid);
+
     auto spare_tab = WebView::HeadlessWebView::create(theme, { 800, 600 });
     EXPECT_NE(first_tab->web_content_pid(), spare_pid);
     EXPECT_EQ(spare_tab->web_content_pid(), spare_pid);
+    EXPECT(spare_tab->permission_origin().is_opaque());
+    EXPECT(!spare_tab->permission_origin().is_same_origin(first_tab->permission_origin()));
 
     auto navigate_srcdoc = [](WebView::HeadlessWebView& tab, bool& loaded_srcdoc) {
         tab.on_title_change = [&loaded_srcdoc](auto const& title) { loaded_srcdoc |= title == "initial-srcdoc-loaded"sv; };
