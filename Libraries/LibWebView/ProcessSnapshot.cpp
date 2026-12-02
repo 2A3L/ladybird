@@ -13,6 +13,7 @@
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/TabDiscarder.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentClient.h>
 
 namespace WebView {
 
@@ -127,7 +128,16 @@ Vector<ProcessSnapshot> process_snapshots(ProcessManager& manager)
 
 bool end_process(ProcessManager& process_manager, u64 child_id)
 {
+    RefPtr<WebContentClient> renderer;
+    if (auto process = process_manager.find_child(child_id); process.has_value() && process->type() == ProcessType::WebContent)
+        renderer = process->client<WebContentClient>();
+    auto was_ended_by_user = renderer && renderer->was_ended_by_user();
+    if (renderer)
+        renderer->set_ended_by_user(true);
+
     auto result = process_manager.terminate_child(child_id, Core::Process::TerminationMode::Forceful);
+    if (result.is_error() && renderer)
+        renderer->set_ended_by_user(was_ended_by_user);
     return !result.is_error() || (result.error().is_errno() && result.error().code() == ESRCH);
 }
 

@@ -95,7 +95,7 @@ public:
     virtual void did_retain_blob_url_token(Web::HTML::CrossProcessId navigable_id, URL::BlobURLEntry::Token token) override;
     virtual Messages::WebContentClient::DidRequestBlobUrlEntryResponse did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) override;
 
-    WebContentClient(NonnullOwnPtr<IPC::Transport>, BrowsingSession&, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id);
+    WebContentClient(NonnullOwnPtr<IPC::Transport>, BrowsingSession&);
     ~WebContentClient();
 
     IsPrivate is_private() const { return m_is_private; }
@@ -109,6 +109,7 @@ public:
     // Null outside test mode: the test endpoint is only connected when the UI process runs tests.
     WebContentTestClient* test_connection() { return m_test_connection; }
 
+    void set_initial_page(Badge<Application>, Web::PageId, Web::HTML::CrossProcessId root_navigable_id);
     void set_initial_top_level_history_entry(Badge<Application>, Web::HTML::SessionHistoryEntryDescriptor entry, Web::HTML::CrossProcessId document_id)
     {
         m_initial_top_level_history_entry = move(entry);
@@ -125,6 +126,8 @@ public:
     virtual void did_misbehave(StringView message_name, StringView reason) override;
     // The process is about to be ended for using more memory than the limit.
     void did_exceed_memory_limit() { m_exceeded_memory_limit = true; }
+    bool was_ended_by_user() const { return m_ended_by_user; }
+    void set_ended_by_user(bool ended_by_user) { m_ended_by_user = ended_by_user; }
     // A tab that a page of this process belongs to was shown or hidden.
     void did_change_visibility_of_a_tab();
     enum class HTTPCookieAccess : u8 {
@@ -281,6 +284,7 @@ private:
     bool m_requested_close { false };
     bool m_rejected_ipc { false };
     bool m_exceeded_memory_limit { false };
+    bool m_ended_by_user { false };
     // The site of the documents this process hosts, if it has only hosted those of one.
     Optional<Utf16String> m_site_of_hosted_documents;
     Optional<u64> m_image_decoder_client_generation;

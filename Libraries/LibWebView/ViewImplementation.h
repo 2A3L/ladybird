@@ -963,10 +963,15 @@ protected:
     bool retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);
 
     struct CrashState;
-    void handle_web_content_process_crash(WebContentCrashReason);
+    void handle_web_content_process_crash(WebContentCrashReason, bool ended_by_user);
     void did_save_crash_report(ByteString report_name);
-    ErrorOr<void> respawn_web_content_process_after_crash();
-    bool prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry = {});
+    bool can_prepare_crash_recovery_process(Web::PageId placeholder_page_id) const;
+    ErrorOr<void> respawn_web_content_process_after_crash(RefPtr<WebContentClient> prepared_client = {});
+    enum class UsePreparedCrashRecoveryProcess : u8 {
+        No,
+        Yes,
+    };
+    bool prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry = {}, UsePreparedCrashRecoveryProcess = UsePreparedCrashRecoveryProcess::No);
     void reject_requests_to_replaced_page();
     void complete_browsing_context_close();
     void handle_input_event_result(Web::InputEvent const&, Web::EventResult);

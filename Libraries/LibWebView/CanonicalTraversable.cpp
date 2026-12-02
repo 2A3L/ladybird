@@ -470,8 +470,9 @@ void CanonicalTraversable::did_activate_document_in(Badge<CanonicalNavigable>, W
         stop_hosting_in_page(*this, stand_in_page.release_nonnull());
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalTraversable::obtain_page_to_host_traversable(RefPtr<WebContentClient> host)
+ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalTraversable::obtain_page_to_host_traversable(RefPtr<WebContentClient> host, RefPtr<WebContentClient> prepared_client)
 {
+    VERIFY(!host || !prepared_client);
     auto view = this->view();
     if (!view.has_value())
         return Error::from_string_literal("No view displays the traversable");
@@ -491,7 +492,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalTraversable::obtain_page_to_host
         host->register_embedded_page(page_id, *this);
         represent_group_in(*host);
     } else {
-        auto process = TRY(Application::the().launch_child_frame_web_content_process(view->is_private(), remote_navigable_graph(), id(), current_entry_descriptor, system_visibility_state()));
+        auto process = TRY(Application::the().launch_child_frame_web_content_process(view->is_private(), remote_navigable_graph(), id(), current_entry_descriptor, system_visibility_state(), move(prepared_client)));
         host = move(process.client);
         page_id = process.page_id;
         host->register_embedded_page(page_id, *this);

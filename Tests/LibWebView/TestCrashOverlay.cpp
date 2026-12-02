@@ -5,18 +5,23 @@
  */
 
 #include "HeadlessTest.h"
+#include "ReportServer.h"
+#include <AK/HashTable.h>
 #include <AK/LexicalPath.h>
 #include <AK/Random.h>
 #include <AK/String.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Promise.h>
+#include <LibCore/Timer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/ProcessManager.h>
+#include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/Utilities.h>
 #include <stdlib.h>
 
@@ -37,6 +42,16 @@ public:
         browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
         web_content_options.is_test_mode = WebView::IsTestMode::Yes;
     }
+
+    virtual Optional<WebView::ViewImplementation&> active_web_view() const override
+    {
+        return m_active_view_id.has_value() ? WebView::ViewImplementation::find_view_by_id(*m_active_view_id) : Optional<WebView::ViewImplementation&> {};
+    }
+
+    void set_active_view(u64 view_id) { m_active_view_id = view_id; }
+
+private:
+    Optional<u64> m_active_view_id;
 };
 
 }
@@ -192,4 +207,104 @@ TEST_CASE(crash_overlay)
 TEST_CASE(bidi_crash_recovery)
 {
     test_crash_overlay(true);
+}
+
+static void test_active_crash_reload(bool end_process_from_task_manager)
+{
+    Test::HeadlessTestEnvironment environment { "TestActiveCrashReload"sv };
+    VERIFY(setenv("XDG_DATA_HOME", environment.directory().characters(), 1) == 0);
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 1000, 700 });
+    app->set_active_view(view->view_id());
+
+    ReportServerTest::ReportServer server;
+    auto url = URL::Parser::basic_parse(ByteString::formatted("{}/recover", server.endpoint())).release_value();
+    for (size_t i = 0; i < 4; ++i)
+        server.respond_with({ 200, R"({"ready":true})", "Cache-Control: no-store\r\n" });
+
+    size_t target_loads = 0;
+    view->on_load_finish = [&](auto const& loaded_url) {
+        if (loaded_url == url)
+            ++target_loads;
+    };
+    auto wait_for = [](Function<bool()> done) {
+        bool timed_out = false;
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { timed_out = true; });
+        timer->start();
+        Core::EventLoop::current().spin_until([&] { return done() || timed_out; });
+        timer->stop();
+        VERIFY(done());
+    };
+    view->load_from_browser_ui(url);
+    wait_for([&] { return target_loads == 1; });
+
+    auto count_page_requests = [&] {
+        size_t count = 0;
+        for (auto const& request : server.requests) {
+            if (request.path == "/recover"sv)
+                ++count;
+        }
+        return count;
+    };
+    auto document_before_crash = view->traversable().active_document().id();
+    auto& process_manager = WebView::Application::process_manager();
+    HashTable<pid_t> existing_pids;
+    process_manager.for_each_process([&](auto& process) {
+        if (process.type() == WebView::ProcessType::WebContent)
+            existing_pids.set(process.pid());
+    });
+
+    if (end_process_from_task_manager) {
+        auto process = process_manager.find_process(view->web_content_pid());
+        VERIFY(process.has_value());
+        VERIFY(WebView::end_process(process_manager, process->child_id()));
+    } else {
+        view->debug_request("crash-current-page"sv);
+    }
+    wait_for([&] { return view->crash_overlay_active(); });
+
+    auto prepared_pid = [&]() -> Optional<pid_t> {
+        Optional<pid_t> pid;
+        process_manager.for_each_process([&](auto& process) {
+            if (process.type() == WebView::ProcessType::WebContent && !existing_pids.contains(process.pid()))
+                pid = process.pid();
+        });
+        return pid;
+    };
+    if (end_process_from_task_manager) {
+        // Give the crash overlay's deferred start task a chance to run.
+        bool passed_pending_tasks = false;
+        Core::deferred_invoke([&] { passed_pending_tasks = true; });
+        wait_for([&] { return passed_pending_tasks; });
+    } else {
+        wait_for([&] { return prepared_pid().has_value(); });
+    }
+
+    auto before_reload_pid = prepared_pid();
+    EXPECT(before_reload_pid.has_value() != end_process_from_task_manager);
+    EXPECT_EQ(view->web_content_pid(), 0);
+    EXPECT_EQ(count_page_requests(), 1u);
+
+    VERIFY(view->reload());
+    wait_for([&] { return target_loads == 2 && !view->crash_overlay_active(); });
+    EXPECT_NE(view->traversable().active_document().id(), document_before_crash);
+    EXPECT_EQ(view->url(), url);
+    if (before_reload_pid.has_value())
+        EXPECT_EQ(view->web_content_pid(), *before_reload_pid);
+    else
+        EXPECT(view->web_content_pid() > 0);
+    EXPECT_EQ(count_page_requests(), 2u);
+    view->on_load_finish = nullptr;
+}
+
+TEST_CASE(active_crash_reload_reuses_prepared_process)
+{
+    test_active_crash_reload(false);
+}
+
+TEST_CASE(ending_active_process_recovers_only_after_reload)
+{
+    test_active_crash_reload(true);
 }

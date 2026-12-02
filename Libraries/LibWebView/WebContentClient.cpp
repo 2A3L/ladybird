@@ -209,18 +209,15 @@ static constexpr auto detached_page_close_timeout_ms = 1000;
 static constexpr auto close_server_exit_timeout_ms = 5000;
 static constexpr auto detached_page_forced_exit_timeout_ms = detached_page_close_timeout_ms + close_server_exit_timeout_ms;
 
-WebContentClient::WebContentClient(NonnullOwnPtr<IPC::Transport> transport, BrowsingSession& session, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id)
+WebContentClient::WebContentClient(NonnullOwnPtr<IPC::Transport> transport, BrowsingSession& session)
     : IPC::ConnectionToServer<WebContentClientEndpoint, WebContentServerEndpoint, WebContentClientPageRoutingStub>(*this, move(transport))
     , m_is_private(session.is_private())
     , m_session(session)
     , m_request_server_site_bindings([this](RequestServerClientConnection& connection, Optional<Utf16String> const& top_level_site) {
         async_connect_to_request_server(move(connection.handle), connection.client_id, top_level_site);
     })
-    , m_unassigned_initial_page_id(initial_page_id)
-    , m_root_navigable_id(root_navigable_id)
     , m_audio_tab_id(allocate_audio_tab_id())
 {
-    VERIFY(initial_page_id > 0);
     clients().set(this);
 }
 
@@ -398,6 +395,14 @@ bool WebContentClient::forget_compositor_context(Web::CompositorContextId contex
 void WebContentClient::remember_compositor_context(Web::CompositorContextId context_id, Optional<Web::PageId> page_id)
 {
     m_compositor_contexts.set(context_id, page_id);
+}
+
+void WebContentClient::set_initial_page(Badge<Application>, Web::PageId page_id, Web::HTML::CrossProcessId root_navigable_id)
+{
+    VERIFY(page_id > 0);
+    VERIFY(m_root_navigable_id.namespace_id == 0);
+    m_unassigned_initial_page_id = page_id;
+    m_root_navigable_id = root_navigable_id;
 }
 
 WebContentPage& WebContentClient::open_initial_page_for_new_top_level_traversable()
@@ -734,12 +739,12 @@ void WebContentClient::did_lose_process()
             continue;
         if (lost.shows_crash_screen)
             m_crashed_view_ids.append(*lost.view_id);
-        Core::deferred_invoke([view_id = *lost.view_id, shows_crash_screen = lost.shows_crash_screen, crash_reason] {
+        Core::deferred_invoke([view_id = *lost.view_id, shows_crash_screen = lost.shows_crash_screen, crash_reason, ended_by_user = m_ended_by_user] {
             auto view = ViewImplementation::find_view_by_id(view_id);
             if (!view.has_value())
                 return;
             if (shows_crash_screen)
-                view->handle_web_content_process_crash(crash_reason);
+                view->handle_web_content_process_crash(crash_reason, ended_by_user);
             if (view->on_web_content_crashed)
                 view->on_web_content_crashed(crash_reason);
         });

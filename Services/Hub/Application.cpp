@@ -114,6 +114,8 @@ void Application::ui_did_start()
 
 void Application::set_active_view(Optional<u64> view_id)
 {
+    if (m_active_view_id.has_value() && view_id != m_active_view_id)
+        discard_crash_recovery_process_for(*m_active_view_id);
     m_active_view_id = view_id;
 }
 

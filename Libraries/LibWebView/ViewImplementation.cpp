@@ -151,6 +151,7 @@ ViewImplementation::ViewImplementation(IsPrivate is_private)
 
 ViewImplementation::~ViewImplementation()
 {
+    Application::the().discard_crash_recovery_process_for(view_id());
     stop_counting_as_owned_view();
     Application::the().media_session_coordinator().remove_view(view_id());
     // The frontend may be torn down already, so clearing the ongoing navigation must not report a URL change to it, nor
@@ -648,6 +649,7 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
         m_hidden_since.clear();
         m_discard_requested = false;
     } else {
+        Application::the().discard_crash_recovery_process_for(view_id());
         start_being_hidden();
     }
 }
@@ -1068,7 +1070,7 @@ bool ViewImplementation::reload(BypassCache bypass_cache)
     if (on_before_browser_initiated_navigation)
         on_before_browser_initiated_navigation();
 
-    if (!prepare_for_navigation_after_crash())
+    if (!prepare_for_navigation_after_crash({}, UsePreparedCrashRecoveryProcess::Yes))
         return false;
     set_loading_state(true);
     if (m_crash_state.has_value()) {
@@ -1090,7 +1092,7 @@ bool ViewImplementation::reload_for_webdriver_bidi(BypassCache bypass_cache, Utf
 
     // NB: BiDi reloads the active document, rather than retrying a stopped or failed navigation.
     m_last_stopped_navigation.clear();
-    if (!prepare_for_navigation_after_crash())
+    if (!prepare_for_navigation_after_crash({}, UsePreparedCrashRecoveryProcess::Yes))
         return false;
     set_loading_state(true);
     traversable().reload(bypass_cache, move(navigation_id));
@@ -4596,6 +4598,7 @@ void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
 
 void ViewImplementation::complete_browsing_context_close()
 {
+    Application::the().discard_crash_recovery_process_for(view_id());
     discard_webdriver_input_commands();
     reject_pending_selection_requests();
 
@@ -5066,7 +5069,7 @@ void ViewImplementation::dump_session_history(StringView reason, SessionHistoryD
         history_log_entries(traversable().session_history()));
 }
 
-void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason crash_reason)
+void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason crash_reason, bool ended_by_user)
 {
     auto failed_url = url();
     if (auto browser_ui_load_url = this->browser_ui_load_url(); browser_ui_load_url.has_value())
@@ -5172,11 +5175,20 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
         fail_pending_debugger_request_map(m_pending_indexed_database_inspection_requests, nullptr, make_error);
         fail_pending_debugger_request_map(on_received_devtools_sources, nullptr, make_error);
         fail_pending_debugger_request_map(on_resolved_dom_node_url, nullptr, make_error);
+        auto may_prepare_process = crash_reason == WebContentCrashReason::ProcessCrash && !ended_by_user && !m_crash_state.has_value();
+        auto placeholder_page_id = page().id();
         set_crash_state(CrashState {
             .failed_url = move(failed_url),
             .navigation_to_retry = move(navigation_to_retry),
             .exceeded_memory_limit = crash_reason == WebContentCrashReason::ExceededMemoryLimit,
         });
+        if (may_prepare_process && can_prepare_crash_recovery_process(placeholder_page_id)) {
+            Core::deferred_invoke([view_id = view_id(), placeholder_page_id] {
+                auto view = find_view_by_id(view_id);
+                if (view.has_value() && view->can_prepare_crash_recovery_process(placeholder_page_id))
+                    Application::the().prepare_crash_recovery_process({}, view_id, placeholder_page_id);
+            });
+        }
     } else {
         traversable().abandon_history_operations();
     }
@@ -5195,11 +5207,29 @@ void ViewImplementation::reject_requests_to_replaced_page()
     answer_pending_console_input_completions();
 }
 
-ErrorOr<void> ViewImplementation::respawn_web_content_process_after_crash()
+bool ViewImplementation::can_prepare_crash_recovery_process(Web::PageId placeholder_page_id) const
+{
+    if (!m_crash_state.has_value() || m_crash_state->recovery_started || m_crash_state->navigation_to_retry.has_value()
+        || m_last_stopped_navigation.has_value() || is_private() == IsPrivate::Yes || owner_view_id().has_value()
+        || !has_traversable() || page().id() != placeholder_page_id || page().is_open())
+        return false;
+    // Only ordinary documents with a committed URL can reuse a process on reload of the current entry.
+    auto const& scheme = traversable().session_history().current_entry().url.scheme();
+    if (scheme != "http"sv && scheme != "https"sv)
+        return false;
+    auto active_view = Application::the().active_web_view();
+    return active_view.has_value() && &*active_view == this && traversable().system_visibility_state() == Web::HTML::VisibilityState::Visible;
+}
+
+ErrorOr<void> ViewImplementation::respawn_web_content_process_after_crash(RefPtr<WebContentClient> prepared_client)
 {
     // The tab is displayed by a page of a new process, standing in for the document the crashed process destroyed
     // until a document activates in the tab: the traversal recovering the tab populates one in that page.
-    auto page = TRY(traversable().obtain_page_to_host_traversable({}));
+    auto had_prepared_client = prepared_client != nullptr;
+    auto page_or_error = traversable().obtain_page_to_host_traversable({}, move(prepared_client));
+    if (had_prepared_client && page_or_error.is_error())
+        page_or_error = traversable().obtain_page_to_host_traversable({});
+    auto page = TRY(move(page_or_error));
     traversable().set_page_standing_in_for_lost_document({}, page);
     display_page_changed({});
     return {};
@@ -5229,12 +5259,18 @@ bool ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings
     return true;
 }
 
-bool ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry)
+bool ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationToRetry> navigation_to_retry, UsePreparedCrashRecoveryProcess use_prepared_process)
 {
     if (!m_crash_state.has_value())
         return true;
     if (!page().is_open()) {
-        if (auto result = respawn_web_content_process_after_crash(); result.is_error()) {
+        auto& application = Application::the();
+        RefPtr<WebContentClient> prepared_client;
+        if (use_prepared_process == UsePreparedCrashRecoveryProcess::Yes && can_prepare_crash_recovery_process(page().id()))
+            prepared_client = application.take_crash_recovery_process({}, view_id(), page().id());
+        else
+            application.discard_crash_recovery_process_for(view_id());
+        if (auto result = respawn_web_content_process_after_crash(move(prepared_client)); result.is_error()) {
             dbgln("Could not replace crashed WebContent: {}", result.error());
             set_loading_state(false);
             complete_webdriver_navigation();
@@ -5250,6 +5286,8 @@ bool ViewImplementation::prepare_for_navigation_after_crash(Optional<NavigationT
 void ViewImplementation::set_crash_state(Optional<CrashState> state)
 {
     auto active = state.has_value();
+    if (!active)
+        Application::the().discard_crash_recovery_process_for(view_id());
     m_crash_state = move(state);
     notify_content_blocking_changed();
     did_change_state();

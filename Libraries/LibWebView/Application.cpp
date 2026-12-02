@@ -1180,7 +1180,21 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
         open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
 }
 
-ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Web::PageId initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_client(BrowsingSession& session)
+{
+    auto client = TRY(WebView::launch_web_content_process(session));
+    m_web_content_clients.set(client);
+    // A process launched while there is no Compositor is connected to it along with every other process once it is up.
+    if (m_compositor_client) {
+        if (auto result = connect_web_content_to_compositor(*client); result.is_error()) {
+            client->close_server_if_unused();
+            return result.release_error();
+        }
+    }
+    return client;
+}
+
+ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Web::PageId initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state, RefPtr<WebContentClient> prepared_client)
 {
     auto cross_process_id_allocator = allocate_cross_process_id_allocator();
     auto root_navigable_id = navigable_to_adopt.has_value() ? *navigable_to_adopt : cross_process_id_allocator.allocate();
@@ -1188,10 +1202,11 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
         initial_document_state_id = cross_process_id_allocator.allocate();
     auto initial_document_id = cross_process_id_allocator.allocate();
 
-    auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
-    // A process launched while there is no Compositor is connected to it along with every other process once it is up.
-    if (m_compositor_client)
-        TRY(connect_web_content_to_compositor(*client));
+    auto client = prepared_client ? prepared_client.release_nonnull() : TRY(launch_web_content_client(session));
+    VERIFY(&client->session() == &session);
+    ArmedScopeGuard close_on_failure = [&client] { client->close_server_if_unused(); };
+    if (!client->is_open())
+        return Error::from_string_literal("WebContent disconnected before initialization");
 
     // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
     // stands in for the canonical current entry.
@@ -1204,6 +1219,7 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
         entry.document_state.origin = URL::Origin::create_opaque();
         return entry;
     }();
+    client->set_initial_page({}, initial_page_id, root_navigable_id);
     client->async_initialize(initial_page_id, move(remote_navigables), root_navigable_id, cross_process_id_allocator, initial_history_entry, initial_document_id, system_visibility_state);
 
     if (!navigable_to_adopt.has_value())
@@ -1223,8 +1239,47 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     if (m_content_blocker_list_buffer.has_value())
         client->async_set_content_blockers(*m_content_blocker_list_buffer);
 
-    m_web_content_clients.set(client);
+    if (!client->is_open())
+        return Error::from_string_literal("WebContent disconnected during initialization");
+    close_on_failure.disarm();
     return client;
+}
+
+void Application::prepare_crash_recovery_process(Badge<ViewImplementation>, u64 view_id, Web::PageId placeholder_page_id)
+{
+    if (m_prepared_crash_recovery_process
+        || browser_options().debug_helper_processes.contains_slow(ProcessType::WebContent)
+        || browser_options().profile_helper_process == ProcessType::WebContent)
+        return;
+
+    // Start the helper without handing it an initial page ID, a browsing context graph, or a RequestServer connection.
+    auto client = launch_web_content_client(default_session());
+    if (client.is_error()) {
+        dbgln("Could not prepare WebContent for crash recovery: {}", client.error());
+        return;
+    }
+    if (!client.value()->is_open()) {
+        client.value()->close_server_if_unused();
+        return;
+    }
+    m_prepared_crash_recovery_process = PreparedCrashRecoveryProcess { view_id, placeholder_page_id, client.release_value() };
+}
+
+RefPtr<WebContentClient> Application::take_crash_recovery_process(Badge<ViewImplementation>, u64 view_id, Web::PageId placeholder_page_id)
+{
+    if (!m_prepared_crash_recovery_process || m_prepared_crash_recovery_process->view_id != view_id)
+        return {};
+    auto prepared = m_prepared_crash_recovery_process.release_value();
+    if (prepared.placeholder_page_id == placeholder_page_id && prepared.client->is_open())
+        return move(prepared.client);
+    prepared.client->close_server_if_unused();
+    return {};
+}
+
+void Application::discard_crash_recovery_process_for(u64 view_id)
+{
+    if (m_prepared_crash_recovery_process && m_prepared_crash_recovery_process->view_id == view_id)
+        m_prepared_crash_recovery_process.release_value().client->close_server_if_unused();
 }
 
 ErrorOr<void> Application::reload_site_compatibility_data()
@@ -1798,11 +1853,11 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process
     return create_web_content_client(session, allocate_page_id());
 }
 
-ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state, RefPtr<WebContentClient> prepared_client)
 {
     auto page_id = allocate_page_id();
     auto initial_document_state_id = initial_history_entry.document_state.id;
-    auto client = TRY(create_web_content_client(session_for_new_view(is_private), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
+    auto client = TRY(create_web_content_client(session_for_new_view(is_private), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state, move(prepared_client)));
     return ChildFrameWebContentProcess {
         .client = move(client),
         .page_id = page_id,
@@ -2746,6 +2801,8 @@ void Application::process_did_exit(Process&& process, Optional<int>)
         if (auto client = process.client<WebContentClient>()) {
             if (m_spare_web_content_process == client)
                 m_spare_web_content_process = nullptr;
+            if (m_prepared_crash_recovery_process && m_prepared_crash_recovery_process->client.ptr() == client.ptr())
+                m_prepared_crash_recovery_process.clear();
             client->did_lose_process();
             if (!report_name.is_empty())
                 client->did_save_crash_report(report_name);
