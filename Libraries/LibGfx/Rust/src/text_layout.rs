@@ -600,7 +600,18 @@ impl GlyphBuffer {
         let Some(pen) = exact_pen_position_past(current_end.pen, run) else {
             return false;
         };
-        self.glyphs.to_mut().extend_from_slice(run);
+        if let GlyphStorage::Shared(shared) = &self.glyphs
+            && !run.is_empty()
+        {
+            // Leave the same room for later appends as growing a copy of the shared glyphs.
+            let capacity = (shared.len() + run.len()).max(shared.len() * 2).max(4);
+            let mut glyphs = Vec::with_capacity(capacity);
+            glyphs.extend_from_slice(shared);
+            glyphs.extend_from_slice(run);
+            self.glyphs = GlyphStorage::Owned(glyphs);
+        } else {
+            self.glyphs.to_mut().extend_from_slice(run);
+        }
         *end = Some(DerivedPlacementsEnd {
             glyph_count: self.len(),
             pen,
@@ -1343,7 +1354,8 @@ mod glyph_buffer_tests {
     fn appending_at_the_end_of_a_run_keeps_placements_derived() {
         let first = plain_run();
         let second = plain_run();
-        let mut buffer = GlyphBuffer::from_shaped(&first);
+        let original = GlyphBuffer::from_shaped(&first);
+        let mut buffer = original.clone();
         let appended = GlyphBuffer::from_shaped(&second);
         let mut end = None;
 
@@ -1364,6 +1376,7 @@ mod glyph_buffer_tests {
         assert!(by_placing_glyphs.placements.is_some());
         let shaped: Vec<ShapedGlyph> = by_placing_glyphs.placed().map(ShapedGlyph::from).collect();
         assert_places_glyphs_as_shaped(&buffer, &shaped);
+        assert_places_glyphs_as_shaped(&original, &first);
     }
 
     #[test]
