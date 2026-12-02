@@ -9,13 +9,17 @@
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WebContentClient.h>
+#include <LibWebView/WebContentPage.h>
 
 namespace {
 
@@ -88,4 +92,32 @@ TEST_CASE(a_video_that_starts_before_the_compositor_launches_plays_once_it_does)
     EXPECT(!app->has_compositor_process());
     Core::EventLoop::current().spin_until([&] { return can_play; });
     view->on_title_change = nullptr;
+}
+
+TEST_CASE(discarding_a_provisional_page_releases_pending_backing_stores)
+{
+    Test::HeadlessTestEnvironment environment { "TestCompositorStartup"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto other_view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+
+    auto& client = other_view->page().client();
+    VERIFY(&view->page().client() != &client);
+    auto provisional_page = TRY_OR_FAIL(view->traversable().obtain_page_to_host_traversable(client));
+    VERIFY(!provisional_page->displays_tab());
+    Vector<Gfx::SharedImage> stores;
+    for (size_t i = 0; i < 2; ++i)
+        stores.append(TRY_OR_FAIL(Gfx::SharedImageBuffer::try_create({ 32, 32 })).export_shared_image());
+    // These synthetic stores have no matching compositor buffers to acknowledge.
+    provisional_page->did_present_backing_stores({ -1, -2 }, move(stores));
+
+    provisional_page->discard();
+
+    EXPECT(!provisional_page->is_open());
+    EXPECT(client.page(provisional_page->id()) == nullptr);
+    EXPECT(client.may_act_for_page(provisional_page->id()));
+    EXPECT(other_view->page().is_open());
+    EXPECT(!provisional_page->take_presented_backing_stores().has_value());
 }
