@@ -1184,34 +1184,44 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
         open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
 }
 
-ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Web::PageId initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Optional<Web::PageId> initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
 {
-    auto cross_process_id_allocator = allocate_cross_process_id_allocator();
-    auto root_navigable_id = navigable_to_adopt.has_value() ? *navigable_to_adopt : cross_process_id_allocator.allocate();
-    if (!initial_document_state_id.has_value())
-        initial_document_state_id = cross_process_id_allocator.allocate();
-    auto initial_document_id = cross_process_id_allocator.allocate();
+    Optional<Web::HTML::CrossProcessIdAllocator> cross_process_id_allocator;
+    Optional<WebContentClient::InitialPage> initial_page;
+    if (initial_page_id.has_value()) {
+        cross_process_id_allocator = allocate_cross_process_id_allocator();
+        auto root_navigable_id = navigable_to_adopt.has_value() ? *navigable_to_adopt : cross_process_id_allocator->allocate();
+        initial_page = WebContentClient::InitialPage { *initial_page_id, root_navigable_id };
+    }
 
-    auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
+    auto client = TRY(WebView::launch_web_content_process(session, initial_page));
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
     if (m_compositor_client)
         TRY(connect_web_content_to_compositor(*client));
 
-    // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
-    // stands in for the canonical current entry.
-    auto initial_history_entry = [&] {
-        if (canonical_initial_history_entry.has_value())
-            return canonical_initial_history_entry.release_value();
-        // The UI process determines the origin of the traversable's first document, which has no creator, before the
-        // process creates it.
-        auto entry = Web::HTML::create_initial_session_history_entry_descriptor(*initial_document_state_id, {}, {});
-        entry.document_state.origin = URL::Origin::create_opaque();
-        return entry;
-    }();
-    client->async_initialize(initial_page_id, move(remote_navigables), root_navigable_id, cross_process_id_allocator, initial_history_entry, initial_document_id, system_visibility_state);
+    // A process started solely for a SharedWorker has no page or traversable.
+    if (initial_page.has_value()) {
+        auto& allocator = *cross_process_id_allocator;
+        if (!initial_document_state_id.has_value())
+            initial_document_state_id = allocator.allocate();
+        auto initial_document_id = allocator.allocate();
 
-    if (!navigable_to_adopt.has_value())
-        client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id);
+        // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
+        // stands in for the canonical current entry.
+        auto initial_history_entry = [&] {
+            if (canonical_initial_history_entry.has_value())
+                return canonical_initial_history_entry.release_value();
+            // The UI process determines the origin of the traversable's first document, which has no creator, before the
+            // process creates it.
+            auto entry = Web::HTML::create_initial_session_history_entry_descriptor(*initial_document_state_id, {}, {});
+            entry.document_state.origin = URL::Origin::create_opaque();
+            return entry;
+        }();
+        client->async_initialize(initial_page->id, move(remote_navigables), initial_page->root_navigable_id, allocator, initial_history_entry, initial_document_id, system_visibility_state);
+
+        if (!navigable_to_adopt.has_value())
+            client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id);
+    }
 
     TRY(client->request_server_site_bindings().connect(session));
     client->async_set_site_compatibility_data(m_site_compatibility_data);
@@ -1819,7 +1829,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPriv
 
 ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process_without_page(BrowsingSession& session)
 {
-    return create_web_content_client(session, allocate_page_id());
+    return create_web_content_client(session, {});
 }
 
 ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
