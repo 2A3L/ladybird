@@ -56,6 +56,7 @@
 #include <LibIPC/SingleServer.h>
 
 #if defined(AK_OS_LINUX)
+#    include <LibWeb/StyleEngineRustFFI.h>
 #    include <sys/prctl.h>
 #endif
 
@@ -236,6 +237,11 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
     });
 
     args_parser.parse(arguments);
+
+#if defined(AK_OS_LINUX)
+    if (!disable_sandbox)
+        Web::CSS::StyleEngineFFI::style_engine_cache_default_thread_count();
+#endif
 
     auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "WebContent"sv));
 

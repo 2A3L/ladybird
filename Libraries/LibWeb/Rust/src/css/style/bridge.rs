@@ -68,6 +68,14 @@ pub(crate) use container_effects::*;
 pub(crate) use native_rules::*;
 pub(crate) use records::*;
 
+/// Cache the automatic thread count while the renderer can still read its CPU quota.
+#[unsafe(no_mangle)]
+pub extern "C" fn style_engine_cache_default_thread_count() {
+    if crate::style_layout_pool::threads_from_environment() == 0 {
+        crate::style_layout_pool::default_thread_count();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum FfiStyleInvalidationField {
