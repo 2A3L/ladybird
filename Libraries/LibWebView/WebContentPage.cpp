@@ -1551,12 +1551,12 @@ void WebContentPage::did_save_session_history_entry_state(Web::HTML::CrossProces
     traversable().save_session_history_entry_persisted_state({}, *navigable, persisted_state);
 }
 
-void WebContentPage::did_save_session_history_entry_states()
+void WebContentPage::did_save_session_history_entry_states(u64 request_id)
 {
     if (!has_traversable())
         return;
     if (auto view = traversable().view(); view.has_value())
-        view->did_save_session_history_entry_states({}, *this);
+        view->did_save_session_history_entry_states({}, *this, request_id);
 }
 
 // https://html.spec.whatwg.org/multipage/interaction.html#transient-activation-duration

@@ -979,6 +979,23 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(duplicate_tab_action);
     m_context_menu->addAction(m_pin_tab_action);
     m_context_menu->addAction(mute_tab_action);
+#ifdef AK_OS_LINUX
+    auto* unload_tab_action = new QAction(this);
+    bind_action_text(*unload_tab_action, WebView::ui_text("&Unload Tab"sv));
+    auto can_unload = [this] {
+        return is_loaded() && m_window->current_tab() != this && !is_pinned() && tab_index() >= 0
+            && session_tab_id().has_value() && !is_in_report_review() && !location_edit_with_parked_editing()
+            && !Application::browser_options().webdriver_browser_endpoint.has_value();
+    };
+    QObject::connect(unload_tab_action, &QAction::triggered, this, [this, can_unload] {
+        if (can_unload())
+            view().request_discard();
+    });
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [unload_tab_action, can_unload] {
+        unload_tab_action->setEnabled(can_unload());
+    });
+    m_context_menu->addAction(unload_tab_action);
+#endif
     m_context_menu->addSeparator();
     m_context_menu->addAction(move_to_new_window_action);
     m_context_menu->addAction(copy_link_action);

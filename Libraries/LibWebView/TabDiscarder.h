@@ -13,6 +13,7 @@
 #include <AK/kmalloc.h>
 #include <LibCore/Forward.h>
 #include <LibWebView/Export.h>
+#include <LibWebView/Forward.h>
 
 namespace WebView {
 
@@ -31,6 +32,7 @@ public:
     // Check while there is a hidden tab or a spare process whose memory can be reclaimed.
     void schedule_check();
     static void did_hide_a_tab();
+    static void request_manual_discard(ViewImplementation&);
 
     // How long a tab must stay hidden before it is discarded, if hidden tabs are discarded at all.
     static Optional<AK::Duration> minimum_time_hidden_after_inactivity();

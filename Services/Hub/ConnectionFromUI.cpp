@@ -25,10 +25,11 @@
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/ReportSubmission.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/TabDiscarder.h>
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/UpdateCheck.h>
-#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebCompatReport.h>
+#include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI/ApplicationWebUI.h>
 
 namespace Hub {
@@ -896,6 +897,12 @@ void ConnectionFromUI::view_restore_state_of_discarded_tab(u64 view_id, u64 disc
     }
     view->restore_state_of_discarded_tab(discarded_tab_state_id);
     view->push_state_to_ui();
+}
+
+void ConnectionFromUI::view_request_discard(u64 view_id)
+{
+    if (auto* view = find_view(view_id))
+        WebView::TabDiscarder::request_manual_discard(*view);
 }
 
 void ConnectionFromUI::view_decline_discard(u64 view_id)

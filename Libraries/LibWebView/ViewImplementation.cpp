@@ -667,7 +667,8 @@ static constexpr auto time_silent_before_discarding = AK::Duration::from_seconds
 
 bool ViewImplementation::may_be_discarded(DiscardReason reason, AK::Duration minimum_time_hidden, MonotonicTime now) const
 {
-    if (m_discard_requested || !m_hidden_since.has_value() || now - *m_hidden_since < minimum_time_hidden)
+    // A tab may become visible and cancel a discard before its pages finish saving their histories.
+    if (m_discard_requested || !m_pages_saving_session_history_entry_states.is_empty() || !m_hidden_since.has_value() || now - *m_hidden_since < minimum_time_hidden)
         return false;
     return discard_blockers(reason, now) == DiscardBlockers::None;
 }
@@ -791,6 +792,7 @@ void ViewImplementation::request_discard(DiscardReason reason)
 {
     m_discard_requested = true;
     m_discard_reason = reason;
+    auto request_id = ++m_session_history_save_request_id;
 
     m_pages_saving_session_history_entry_states.clear();
     traversable().for_each_hosting_page([&](WebContentPage& page) {
@@ -798,7 +800,7 @@ void ViewImplementation::request_discard(DiscardReason reason)
         if (!page.is_open() || is_saving)
             return;
         m_pages_saving_session_history_entry_states.append(page);
-        page.async_save_session_history_entry_states();
+        page.async_save_session_history_entry_states(request_id);
     });
     if (m_pages_saving_session_history_entry_states.is_empty()) {
         finish_discard_request();
@@ -813,8 +815,11 @@ void ViewImplementation::request_discard(DiscardReason reason)
     m_save_session_history_entry_states_timer->restart();
 }
 
-void ViewImplementation::did_save_session_history_entry_states(Badge<WebContentPage>, WebContentPage& page)
+void ViewImplementation::did_save_session_history_entry_states(Badge<WebContentPage>, WebContentPage& page, u64 request_id)
 {
+    // A page can still answer a save that timed out before the current request.
+    if (request_id != m_session_history_save_request_id)
+        return;
     if (!m_pages_saving_session_history_entry_states.remove_first_matching([&](auto const& saving_page) { return saving_page.ptr() == &page; }))
         return;
     if (m_pages_saving_session_history_entry_states.is_empty())
@@ -4798,7 +4803,7 @@ Optional<u64> ViewImplementation::keep_state_for_discarding()
 {
     // NB: The tab may have started to do something the user would miss, such as playing audio, while its pages saved
     //     its history. It then stays loaded, and may be discarded later.
-    if (!m_discard_requested)
+    if (!m_discard_requested || !m_pages_saving_session_history_entry_states.is_empty())
         return {};
     if (traversable().system_visibility_state() != Web::HTML::VisibilityState::Hidden || discard_blockers(m_discard_reason, MonotonicTime::now()) != DiscardBlockers::None) {
         m_discard_requested = false;

@@ -50,6 +50,13 @@ void TabDiscarder::did_hide_a_tab()
         s_the->schedule_check();
 }
 
+void TabDiscarder::request_manual_discard(ViewImplementation& view)
+{
+    constexpr auto reason = ViewImplementation::DiscardReason::Inactivity;
+    if (s_the && view.may_be_discarded(reason, AK::Duration::zero(), MonotonicTime::now()))
+        view.request_discard(reason);
+}
+
 void TabDiscarder::schedule_check()
 {
     m_timer->start();

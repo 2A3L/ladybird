@@ -251,7 +251,7 @@ public:
     void request_discard(DiscardReason);
     // The UI may keep a tab that the Hub asked it to discard, such as one with an unfinished edit of its address.
     void did_decline_discard();
-    void did_save_session_history_entry_states(Badge<WebContentPage>, WebContentPage&);
+    void did_save_session_history_entry_states(Badge<WebContentPage>, WebContentPage&, u64 request_id);
 
     // Whether the view shows its frames from CPU memory for now, so that the Compositor shares them there rather than
     // in GPU memory that the view would have to read back for every frame.
@@ -1389,6 +1389,7 @@ protected:
     bool m_discard_requested { false };
     DiscardReason m_discard_reason { DiscardReason::Inactivity };
     Optional<u64> m_discarded_tab_state_id;
+    u64 m_session_history_save_request_id { 0 };
     // NB: These are kept alive, so that no other page can take the place of one that closes before it answers.
     Vector<NonnullRefPtr<WebContentPage>> m_pages_saving_session_history_entry_states;
     RefPtr<Core::Timer> m_save_session_history_entry_states_timer;
