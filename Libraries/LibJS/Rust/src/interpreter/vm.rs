@@ -630,8 +630,8 @@ pub struct Vm {
     construct_shape_cache: Box<ConstructShapeCache>,
     /// Like the keyed property lookup cache, how string-keyed PutByValue instructions whose own caches gave up put
     /// properties: the writable own data properties they change and the properties they add, by shape and name (see
-    /// put_by_value_with_keyed_store_cache()).
-    keyed_property_store_cache: KeyedPropertyLookupCache,
+    /// put_by_value_with_keyed_store_cache()). The interpreter and JIT allocate it before first use.
+    keyed_property_store_cache: OnceCell<KeyedPropertyLookupCache>,
     /// An empty cache that PutByValue fills for one put at a time, to find out how to remember it in the keyed
     /// property store cache.
     keyed_property_store_scratch_cache: PropertyLookupCache,
@@ -819,7 +819,7 @@ impl Vm {
             keyed_property_lookup_cache: KeyedPropertyLookupCache::new(),
             prototype_transition_cache: Box::new(PrototypeTransitionCache::new()),
             construct_shape_cache: Box::new(ConstructShapeCache::new()),
-            keyed_property_store_cache: KeyedPropertyLookupCache::new(),
+            keyed_property_store_cache: OnceCell::new(),
             keyed_property_store_scratch_cache: PropertyLookupCache::new(),
             host_ensure_can_add_private_element: Cell::new(default_host_ensure_can_add_private_element),
             host_get_code_for_eval: Cell::new(default_host_get_code_for_eval),
@@ -1772,7 +1772,9 @@ impl Vm {
         self.keyed_property_lookup_cache.remove_dead_entries(sweep);
         self.prototype_transition_cache.remove_dead_entries(sweep);
         self.construct_shape_cache.remove_dead_entries(sweep);
-        self.keyed_property_store_cache.remove_dead_entries(sweep);
+        if let Some(cache) = self.keyed_property_store_cache.get() {
+            cache.remove_dead_entries(sweep);
+        }
         self.jit.dependents.remove_dead_entries(self, sweep);
     }
 
@@ -1814,7 +1816,8 @@ impl Vm {
     }
 
     pub fn keyed_property_store_cache(&self) -> &KeyedPropertyLookupCache {
-        &self.keyed_property_store_cache
+        self.keyed_property_store_cache
+            .get_or_init(KeyedPropertyLookupCache::new)
     }
 
     pub fn keyed_property_store_scratch_cache(&self) -> &PropertyLookupCache {
