@@ -4623,11 +4623,13 @@ impl<'pass> GridFormattingContext<'pass> {
         //     container's content box, and its alignment container is its own margin box unless it is adjacent to a
         //     gap.
         let is_stacking_axis = self.is_grid_lanes_stacking_axis(axis);
-        let available_size_in = |axis: Axis| {
-            if self.is_grid_lanes_stacking_axis(axis) {
-                self.grid_lanes_stacking_available_size(axis)
+        let available_size_in = |requested_axis: Axis| {
+            if self.is_grid_lanes_stacking_axis(requested_axis) {
+                self.grid_lanes_stacking_available_size(requested_axis)
+            } else if requested_axis == axis {
+                containing
             } else {
-                self.containing_block_size(item, axis)
+                self.containing_block_size(item, requested_axis)
             }
         };
         let containing_inline = available_size_in(Axis::Column);
