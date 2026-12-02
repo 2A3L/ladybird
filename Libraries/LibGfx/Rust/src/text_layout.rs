@@ -1104,10 +1104,10 @@ fn with_cached_shape<R>(
     font: &FontHandle,
     text: &[u16],
     params: ShapeParams,
-    use_shape: impl FnOnce(&Arc<CachedShape>) -> R,
+    use_shape: impl FnOnce(Arc<CachedShape>) -> R,
 ) -> R {
     SHAPING_CACHE.with_borrow_mut(|cache| {
-        use_shape(&cache.shape_for(font.id().0, text, params, || shape_text_uncached(font, text, params)))
+        use_shape(cache.shape_for(font.id().0, text, params, || shape_text_uncached(font, text, params)))
     })
 }
 
@@ -1127,7 +1127,7 @@ pub fn shape_text_shared(
         joining_context,
         vertical_forms,
     };
-    with_cached_shape(font, text, params, |shape| SharedShape(shape.clone()))
+    with_cached_shape(font, text, params, SharedShape)
 }
 
 pub fn shaped_text_width(
@@ -1165,7 +1165,7 @@ pub fn shape_text(
         vertical_forms: false,
     };
     with_cached_shape(font, text, params, |shape| {
-        shaped_text_with_baseline_start(shape, baseline_start_x)
+        shaped_text_with_baseline_start(&shape, baseline_start_x)
     })
 }
 
