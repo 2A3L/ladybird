@@ -144,3 +144,9 @@ CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=2 Meta/lint-ci.sh <changed-files>
 `test LibWeb` filters test execution but can first build the default target set. The wrapper's `--jobs` does not necessarily limit workers inside the executed program; inspect and bound the selected harness separately. These job settings do not replace the enforced performance budget.
 
 Before delivery, inspect the final diff against the intended base, justify every new file, check for secrets or temporary artifacts, and verify that the PR contains only the intended contribution. Report the outcome and evidence without claiming the configured team size was actually available or exercised when it was not.
+
+## Local Codex project learning
+
+Use applicable learned observations before choosing a command or implementing a change. Review the full local store with `python3 .codex/hooks/learning.py list`. It lives under the ignored `Build/codex-learning/` directory for this checkout. The project hook supports Bash diagnostics and can see silent failures when a check is run through `python3 .codex/hooks/learning.py check -- <command> [arguments]`.
+
+When Codex reports a pending incident, diagnose the failed assumption. After correcting it, run a relevant check with `python3 .codex/hooks/learning.py check --incident <id> -- <command> [arguments]`. If it succeeds, use `python3 .codex/hooks/learning.py learn <id> <topic> '<when it applies>' '<what to check or do before acting>'`. Reuse the same topic for the same underlying mistake. Dismiss expected outcomes and one-off conditions with `python3 .codex/hooks/learning.py dismiss <id>`. Keep unresolved failures pending. Save only reusable observations supported by evidence, and omit raw terminal output, credentials, and temporary paths.
