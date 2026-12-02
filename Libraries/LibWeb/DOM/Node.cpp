@@ -1344,28 +1344,23 @@ static bool node_contributes_to_layout_tree(Node const& node)
     return CSS::display_from_ffi_display(element->style_group<CSS::ComputedValues::BoxValues>()->display).is_contents();
 }
 
-// Pins the style record of the box `node`, or its pseudo-element of kind `pseudo_element`, is bound to, for its
-// readers once the node leaves the document. The row is found by the node's StyleNodeID, so no layout node is made
-// just to pin it.
-static void pin_bound_box_style_record_for_detachment(Node& node, Optional<CSS::PseudoElement> pseudo_element = {})
-{
-    auto* arena = node.document().layout_node_arena_if_created();
-    if (!arena)
-        return;
-    auto generated_for = pseudo_element.has_value() ? Layout::Node::encode_generated_for(*pseudo_element) : 0;
-    Layout::RustFFI::render_state_pin_bound_box_style_record_for_detachment(arena->host(), Layout::Node::style_node_of(&node).value(), generated_for);
-}
-
 // The boxes of a removed subtree can outlive its removing steps, so each keeps its style record, as its layout node
-// reads it, until it is detached.
+// reads it, until it is detached. The rows are found by StyleNodeID without creating layout nodes.
 static void pin_bound_box_style_records_for_detachment(Node& node)
 {
     node.for_each_shadow_including_inclusive_descendant([](Node& inclusive_descendant) {
-        pin_bound_box_style_record_for_detachment(inclusive_descendant);
+        auto style_node = Layout::Node::style_node_of(&inclusive_descendant);
+        if (style_node == 0)
+            return TraversalDecision::Continue;
 
+        auto* arena = inclusive_descendant.document().layout_node_arena_if_created();
+        if (!arena)
+            return TraversalDecision::Continue;
+
+        Layout::RustFFI::render_state_pin_bound_box_style_record_for_detachment(arena->host(), style_node.value(), 0);
         if (auto* element = as_if<Element>(inclusive_descendant)) {
             element->for_each_synthetic_pseudo_element([&](CSS::PseudoElement type, SyntheticPseudoElement&) {
-                pin_bound_box_style_record_for_detachment(*element, type);
+                Layout::RustFFI::render_state_pin_bound_box_style_record_for_detachment(arena->host(), style_node.value(), Layout::Node::encode_generated_for(type));
             });
         }
 
