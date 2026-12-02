@@ -25,7 +25,7 @@ use libcompositing_rust::ipc_types::compositor_control_server::messages::{
 };
 use libcompositing_rust::ipc_types::compositor_presentation_client::messages::DidNotDispatchInputEvent;
 use libcompositing_rust::ipc_types::compositor_presentation_server::messages::{
-    HandleAndDispatchKeyEvent, HandleAndDispatchMouseEvent, HandleAndDispatchPinchEvent,
+    HandleAndDispatchKeyEvent, HandleAndDispatchMouseEvent, HandleAndDispatchPinchEvent, SetPrefersReducedMotion,
 };
 use libcompositing_rust::ipc_types::compositor_web_content_server::messages::{
     ApplyScrollRequests, BeginInputTraceForTesting, BeginInputTraceForTestingResponse,
@@ -980,6 +980,12 @@ impl compositor_presentation_server::Stub for MessagesFromPresentation<'_> {
             self.core
                 .handle_and_dispatch_mouse_event(message.context_id, message.event, self.now);
         }
+        Ok(())
+    }
+
+    fn set_prefers_reduced_motion(&mut self, message: SetPrefersReducedMotion) -> Result<(), Misbehavior> {
+        self.core
+            .set_prefers_reduced_motion(self.presentation_id, message.prefers_reduced_motion);
         Ok(())
     }
 }

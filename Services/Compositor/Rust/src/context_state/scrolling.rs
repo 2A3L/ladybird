@@ -7,6 +7,7 @@
 //! Scroll requests and animations for a compositor context.
 
 use super::*;
+use libcompositing_rust::scrolling::smooth_scroll_animation::Sample;
 use libgfx_rust::{scale_matrix, translation_matrix};
 
 impl ContextState {
@@ -1039,7 +1040,15 @@ impl ContextState {
                 self.smooth_scroll_animations.remove(index);
                 continue;
             };
-            let sample = active_animation.animation.sample(now - active_animation.started_at);
+            let animation = &active_animation.animation;
+            let sample = if self.prefers_reduced_motion && animation.kind() == ScrollAnimationKind::Wheel {
+                Sample {
+                    offset: animation.destination_offset(),
+                    complete: true,
+                }
+            } else {
+                animation.sample(now - active_animation.started_at)
+            };
             let new_offset = self.async_scroll_tree.set_scroll_offset(
                 scroll_node_index,
                 sample.offset,
@@ -1102,6 +1111,7 @@ mod tests {
         ClipNodeIndex, CompositorContextId, ContextRef, EffectNodeIndex, UniqueNodeId,
     };
     use libcompositing_rust::display_list::storage::DisplayListStorage;
+    use libcompositing_rust::ipc_types::Compositing_RequestedSmoothScroll;
     use libcompositing_rust::node_slot_id::NodeSlotId;
     use libcompositing_rust::visual_context::{
         ScrollData, SpatialData, TransformData, TransformDataRole, VISUAL_VIEWPORT_NODE_INDEX, VisualContextTree,
@@ -1286,6 +1296,77 @@ mod tests {
             assert_eq!(test.completed_operations.borrow().as_slice(), &[operation]);
             assert!(test.context.smooth_scroll_animations.is_empty());
         }
+    }
+
+    #[test]
+    fn reduced_motion_completes_discrete_wheel_steps_on_the_first_frame() {
+        for kind in [AsyncScrollNodeKind::Viewport, AsyncScrollNodeKind::Element] {
+            let mut test = WheelTest::new(kind);
+            test.context.set_scroll_capabilities(&ScrollCapabilities {
+                prefers_reduced_motion: true,
+                ..Default::default()
+            });
+            let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+            let operation = test.step(start);
+            assert_eq!(test.step(start), operation);
+            assert_eq!(test.offset(), FloatPoint::default());
+            assert!(test.completed_operations.borrow().is_empty());
+
+            test.context
+                .advance_smooth_scroll_animations(start + Duration::from_milliseconds(16));
+            assert_eq!(test.offset(), FloatPoint { x: 0.0, y: 240.0 });
+            assert_eq!(test.completed_operations.borrow().as_slice(), &[operation]);
+            assert!(test.context.smooth_scroll_animations.is_empty());
+        }
+    }
+
+    #[test]
+    fn reduced_motion_preserves_programmatic_smooth_scrolling() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Viewport);
+        test.context.set_scroll_capabilities(&ScrollCapabilities {
+            prefers_reduced_motion: true,
+            ..Default::default()
+        });
+        test.context.has_async_scrolling_state = true;
+        let start = MonotonicTime::from_nanoseconds(1_000_000_000);
+        let destination_offset = FloatPoint { x: 0.0, y: 120.0 };
+        test.context.apply_scroll_requests(
+            &[ScrollRequest {
+                stable_node_id: AsyncScrollNodeStableID {
+                    node_id: UniqueNodeId(1),
+                    kind: AsyncScrollNodeKind::Viewport,
+                    pseudo_element_type: 0,
+                },
+                request_id: 1,
+                jump_offset: None,
+                visual_viewport_scale: None,
+                relative_scroll: None,
+                relative_scroll_moves_visual_viewport_first: false,
+                instant_scroll_is_for_user_input: false,
+                smooth_scroll: Some(Compositing_RequestedSmoothScroll {
+                    operation_id: 1 << 63,
+                    destination_offset,
+                    destination_is_relative: false,
+                    relative_lower_bound: FloatPoint::default(),
+                    relative_upper_bound: FloatPoint::default(),
+                    animation_kind: ScrollAnimationKind::SmoothScroll,
+                    initiator: SmoothScrollInitiator::Programmatic,
+                    retargets_operation: false,
+                    settled_user_input_scroll_count: None,
+                }),
+                takes_over_from_momentum: false,
+            }],
+            start,
+        );
+
+        test.context
+            .advance_smooth_scroll_animations(start + Duration::from_milliseconds(16));
+        assert!(test.offset().y > 0.0 && test.offset().y < destination_offset.y);
+        assert!(test.completed_operations.borrow().is_empty());
+        test.context
+            .advance_smooth_scroll_animations(start + Duration::from_milliseconds(200));
+        assert_eq!(test.offset(), destination_offset);
+        assert_eq!(test.completed_operations.borrow().as_slice(), &[1 << 63]);
     }
 
     #[test]

@@ -158,7 +158,7 @@ public:
     void platform_scrollbar_track_press_behavior_changed();
     // Returns true if the platform's settings ask for less motion, which pages see while the motion preference is Auto.
     virtual bool platform_prefers_reduced_motion() const { return false; }
-    // Tells every page of a change to what platform_prefers_reduced_motion() returns.
+    // Tells the compositor and every page of a change to what platform_prefers_reduced_motion() returns.
     void platform_motion_preference_changed();
     // Returns true if the platform's settings ask for more contrast, which pages see while the contrast preference is Auto.
     virtual bool platform_prefers_more_contrast() const { return false; }
@@ -499,6 +499,7 @@ private:
     void system_facts_arrived(SystemFacts const&);
     void reevaluate_platform_features();
     ErrorOr<void> launch_compositor_process();
+    void update_compositor_motion_preference();
     void bring_up_compositor_process();
 #if defined(AK_OS_WINDOWS)
     bool is_window_of_compositor_process(u64 window_handle);

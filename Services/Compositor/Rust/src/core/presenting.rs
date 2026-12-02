@@ -68,6 +68,7 @@ pub struct PresentationCapabilities {
     pub scrolls_elastically: bool,
     // Whether a press on a scrollbar track beside the thumb jumps there rather than paging toward it.
     pub scrollbar_track_press_jumps: bool,
+    pub prefers_reduced_motion: bool,
     // LUID of the GPU adapter the presentation can present shared GPU textures on, if any.
     pub gpu_presentation_adapter_luid: Option<u64>,
     // Whether the presentation found it cannot present the shared GPU images it was given.
@@ -942,8 +943,8 @@ impl CompositorCore {
         self.resize_backing_stores_if_needed(context_id, now);
     }
 
-    // A context scrolls elastically, takes presses on scrollbar tracks, and ends touchpad gestures as the presentation of
-    // its root context does. A platform that reports the momentum of a flick reports when the fingers lift for it.
+    // A context follows the scroll capabilities of its root context's presentation. A platform that reports the
+    // momentum of a flick reports when the fingers lift for it.
     pub(super) fn update_scroll_capabilities(&self) {
         for (&context_id, context) in &self.contexts {
             let root = self.root_context_id_of(context_id);
@@ -956,6 +957,7 @@ impl CompositorCore {
                 scroll_capabilities.synthesizes_scroll_momentum = capabilities.synthesizes_scroll_momentum;
                 scroll_capabilities.scrolls_elastically = capabilities.scrolls_elastically;
                 scroll_capabilities.scrollbar_track_press_jumps = capabilities.scrollbar_track_press_jumps;
+                scroll_capabilities.prefers_reduced_motion = capabilities.prefers_reduced_motion;
                 scroll_capabilities.touchpad_gesture_end = if capabilities.synthesizes_scroll_momentum {
                     TouchpadGestureEnd::AfterIdleDelay
                 } else {

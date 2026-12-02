@@ -93,6 +93,7 @@ impl ContextState {
         self.elastic_overscroll_controller
             .set_enabled(capabilities.scrolls_elastically);
         self.scrollbar_track_press_jumps = capabilities.scrollbar_track_press_jumps;
+        self.prefers_reduced_motion = capabilities.prefers_reduced_motion;
         self.wheel_gesture_routing
             .set_touchpad_gesture_end(capabilities.touchpad_gesture_end);
     }

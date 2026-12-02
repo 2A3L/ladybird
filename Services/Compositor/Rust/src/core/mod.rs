@@ -457,6 +457,15 @@ impl CompositorCore {
         self.update_scroll_capabilities();
     }
 
+    fn set_prefers_reduced_motion(&self, presentation_id: PresentationId, prefers_reduced_motion: bool) {
+        let _entered = self.enter();
+
+        if let Some(capabilities) = self.presentations.borrow_mut().get_mut(&presentation_id) {
+            capabilities.prefers_reduced_motion = prefers_reduced_motion;
+        }
+        self.update_scroll_capabilities();
+    }
+
     fn invalidate_and_resize_backing_stores(&self, context_id: CompositorContextId, now: MonotonicTime) {
         if let Some(presenting) = self.presenting_of(context_id) {
             presenting.borrow_mut().invalidate_backing_stores();

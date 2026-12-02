@@ -188,6 +188,7 @@ pub struct ScrollCapabilities {
     pub synthesizes_scroll_momentum: bool,
     pub scrolls_elastically: bool,
     pub scrollbar_track_press_jumps: bool,
+    pub prefers_reduced_motion: bool,
     pub touchpad_gesture_end: TouchpadGestureEnd,
 }
 
@@ -197,6 +198,7 @@ impl Default for ScrollCapabilities {
             synthesizes_scroll_momentum: false,
             scrolls_elastically: false,
             scrollbar_track_press_jumps: false,
+            prefers_reduced_motion: false,
             touchpad_gesture_end: TouchpadGestureEnd::AfterIdleDelay,
         }
     }
@@ -327,6 +329,7 @@ pub struct ContextState {
     boxes_scrolled_by_held_keys: Vec<AsyncScrollNodeStableID>,
     wheel_gesture_routing: WheelGestureRouting,
     smooth_scroll_animations: Vec<ActiveSmoothScrollAnimation>,
+    prefers_reduced_motion: bool,
     // The smooth scroll that a press beside the thumb of the captured scrollbar started.
     scrollbar_press_scroll_operation: Option<AsyncScrollOperationID>,
     scrollbar_paging: Option<ScrollbarPaging>,
@@ -420,6 +423,7 @@ impl ContextState {
             boxes_scrolled_by_held_keys: Default::default(),
             wheel_gesture_routing: WheelGestureRouting::new(wheel_gesture_id_allocator),
             smooth_scroll_animations: Default::default(),
+            prefers_reduced_motion: false,
             scrollbar_press_scroll_operation: Default::default(),
             scrollbar_paging: Default::default(),
             scrollbar_track_press_jumps: Default::default(),
