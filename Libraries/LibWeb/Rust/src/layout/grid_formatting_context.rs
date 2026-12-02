@@ -1203,8 +1203,6 @@ impl formatting_context::ChildRunShapes for GridFormattingContext<'_> {
         let measurements_ahead = self.item_runs_offered_to_row_measurements?;
         let item = self.items[self.index_of_item(node)?];
         if !self.item_block_size_is_measured_ahead(item, measurements_ahead)
-            || formatting_context::formatting_context_type_created_by_box(self.facts(node))
-                != Some(formatting_context::FormattingContextType::Block)
             || !formatting_context::item_is_block_container_whose_committing_run_can_adopt_its_measurement(
                 &self.sizing(),
                 node,
@@ -1212,7 +1210,7 @@ impl formatting_context::ChildRunShapes for GridFormattingContext<'_> {
         {
             return None;
         }
-        Some(self.item_run_shape(item)).filter(|shape| shape.lays_out_at(inline_size, constraints))
+        Some(self.block_item_run_shape(item)).filter(|shape| shape.lays_out_at(inline_size, constraints))
     }
 
     fn child_content_inline_sizes(
@@ -5336,7 +5334,7 @@ impl<'pass> GridFormattingContext<'pass> {
         Some(index)
     }
 
-    fn item_run_shape(&self, item: GridItem) -> formatting_context::ChildRunShape {
+    fn block_item_run_shape(&self, item: GridItem) -> formatting_context::ChildRunShape {
         let mut cells = self.cells_of(item);
         self.prepare_item_cells(item, &mut cells, ItemRowArea::NotYetSized);
         let mut input = self.item_layout_input(item, &cells, ItemRowArea::NotYetSized);
@@ -5346,7 +5344,7 @@ impl<'pass> GridFormattingContext<'pass> {
         let plan = formatting_context::child_run_plan(
             &self.run,
             item.box_,
-            formatting_context::formatting_context_type_created_by_box(NodeFacts::new(&self.run.pass, item.box_)),
+            Some(formatting_context::FormattingContextType::Block),
             input,
             false,
             self.run
