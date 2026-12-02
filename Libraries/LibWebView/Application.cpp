@@ -2341,6 +2341,7 @@ ErrorOr<void> Application::launch_compositor_process()
     m_compositor_presentation_client = adopt_ref(*new CompositorPresentationClient(move(transport)));
     m_compositor_presentation_id = presentation.presentation_id();
     m_compositor_presentation_client->async_set_scrollbar_track_press_jumps(platform_scrollbar_track_press_jumps());
+    update_compositor_motion_preference();
     m_compositor_presentation_client->on_death = [this, presentation_client = m_compositor_presentation_client->make_weak_ptr<CompositorPresentationClient>()] {
         // NB: This runs on a later turn, by which time a new Compositor can have replaced the one this belonged to.
         if (!presentation_client || presentation_client.ptr() != m_compositor_presentation_client.ptr())
@@ -3085,6 +3086,7 @@ void Application::platform_contrast_preference_changed()
 void Application::set_preferred_motion(Web::CSS::PreferredMotion motion)
 {
     m_motion = motion;
+    update_compositor_motion_preference();
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         view.set_preferred_motion(m_motion);
         return IterationDecision::Continue;
@@ -3094,12 +3096,18 @@ void Application::set_preferred_motion(Web::CSS::PreferredMotion motion)
 void Application::platform_motion_preference_changed()
 {
     // Only Auto follows the platform.
-    if (m_motion != Web::CSS::PreferredMotion::Auto)
+    if (m_motion == Web::CSS::PreferredMotion::Auto)
+        set_preferred_motion(m_motion);
+}
+
+void Application::update_compositor_motion_preference()
+{
+    if (!m_compositor_presentation_client)
         return;
-    ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        view.set_preferred_motion(m_motion);
-        return IterationDecision::Continue;
-    });
+
+    auto prefers_reduced_motion = m_motion == Web::CSS::PreferredMotion::Reduce
+        || (m_motion == Web::CSS::PreferredMotion::Auto && platform_prefers_reduced_motion());
+    m_compositor_presentation_client->async_set_prefers_reduced_motion(prefers_reduced_motion);
 }
 
 void Application::set_user_agent_string(String user_agent)
