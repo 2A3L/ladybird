@@ -190,13 +190,14 @@ void ak_kmalloc_collect()
 // NB: A thread that starts while another ends can leave the wrong value behind, until the next one of them. All that
 //     costs is the choice between two ways to purge.
 #    ifdef AK_OS_LINUX
+static bool s_startup_purge_decommits { false };
 static AK::Atomic<size_t> s_short_lived_thread_count { 0 };
 #    endif
 
 extern "C" void ladybird_did_start_short_lived_thread()
 {
 #    ifdef AK_OS_LINUX
-    if (s_short_lived_thread_count.fetch_add(1) == 0)
+    if (!s_startup_purge_decommits && s_short_lived_thread_count.fetch_add(1) == 0)
         mi_option_set(mi_option_purge_decommits, 1);
 #    endif
 }
@@ -204,12 +205,20 @@ extern "C" void ladybird_did_start_short_lived_thread()
 extern "C" void ladybird_did_end_short_lived_thread()
 {
 #    ifdef AK_OS_LINUX
-    if (s_short_lived_thread_count.fetch_sub(1) == 1)
+    if (!s_startup_purge_decommits && s_short_lived_thread_count.fetch_sub(1) == 1)
         mi_option_set(mi_option_purge_decommits, 0);
 #    endif
 }
 
 #endif
+
+void ak_enable_decommit_on_purge_by_default()
+{
+#if defined(AK_OS_LINUX) && !defined(AK_USE_SYSTEM_ALLOCATOR_INSTRUMENTED)
+    mi_option_set_default(mi_option_purge_decommits, 1);
+    s_startup_purge_decommits = mi_option_is_enabled(mi_option_purge_decommits);
+#endif
+}
 
 // NB: Each library that links a Rust crate with a per-thread pool has a copy of that pool, and each copy adds its own
 //     release function.

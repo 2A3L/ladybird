@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <AK/kmalloc.h>
 #include <LibAudio/ClientConnection.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/CrashHandler.h>
@@ -341,6 +342,7 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
 
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
+    ak_enable_decommit_on_purge_by_default();
     AK::set_rich_debug_enabled(true);
 
     install_crash_signal_handlers();
