@@ -1812,10 +1812,14 @@ impl<'a> Planner<'a> {
                 .then(|| engine.next_sibling_in_dom_order(child))
                 .flatten()
         };
+        // A single text child has no element styles to prefetch and cannot be split into jobs.
+        let sole_text_child = first_child.filter(|&child| child.text_index().is_some() && next_child(child).is_none());
         let mut child_count = 0;
         // OPTIMIZATION: The walk goes along a long list once, into the list its runs or windows are cut from.
         let mut long_list = Vec::new();
-        if let Some(budget) = &self.fork_budget {
+        if sole_text_child.is_none()
+            && let Some(budget) = &self.fork_budget
+        {
             let siblings = || std::iter::successors(first_child, |&child| next_child(child));
             let children_of_a_long_list = budget.splits.children_of_a_long_list();
             child_count = siblings().take(children_of_a_long_list).count();
@@ -1832,7 +1836,9 @@ impl<'a> Planner<'a> {
                 });
             }
         }
-        if may_split
+        if let Some(child) = sole_text_child {
+            self.plan_node(child);
+        } else if may_split
             && self
                 .fork_budget
                 .as_ref()
