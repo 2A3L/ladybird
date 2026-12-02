@@ -1167,6 +1167,7 @@ static bool take_listed_arrival_roots(DOM::Document& document, GC::RootVector<GC
 {
     GC::RootVector<GC::Ref<DOM::Node>> found;
     GC::RootHashTable<GC::Ref<DOM::Node>> seen;
+    bool consecutive_siblings = true;
     for (auto node : listed) {
         if (!node->is_connected() || !node->style_arrival_pending() || &node->document() != &document || seen.set(node) != HashSetResult::InsertedNewEntry)
             continue;
@@ -1180,12 +1181,17 @@ static bool take_listed_arrival_roots(DOM::Document& document, GC::RootVector<GC
                 break;
             }
         }
-        if (!in_waiting_subtree)
+        if (!in_waiting_subtree) {
+            if (consecutive_siblings && !found.is_empty())
+                consecutive_siblings = found.last()->next_sibling() == node.ptr();
             found.append(node);
+        }
     }
-    quick_sort(found, [](auto const& a, auto const& b) {
-        return (a->compare_document_position(b) & DOM::Node::DOCUMENT_POSITION_FOLLOWING) != 0;
-    });
+    if (!consecutive_siblings) {
+        quick_sort(found, [](auto const& a, auto const& b) {
+            return (a->compare_document_position(b) & DOM::Node::DOCUMENT_POSITION_FOLLOWING) != 0;
+        });
+    }
     // The marks on the path to each subtree are cleared, and kept on the path to one whose children go on waiting.
     GC::RootVector<GC::Ref<DOM::Node>> waiting;
     for (auto node : found) {
