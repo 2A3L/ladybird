@@ -19,6 +19,7 @@ if (ROOT / '.git').is_file():
     ROOT = Path(os.fsdecode(worktrees.split(b'\0', 1)[0].removeprefix(b'worktree '))).resolve()
 STATE = ROOT / 'Build/codex-learning'
 RESULT_MARKER = 'ladybird-learning check exit: '
+RETRY_MARKER = 'ladybird-learning incident check exit: '
 LEARNING_CLI = f'python3 {shlex.quote(str(ROOT / ".codex/hooks/learning.py"))}'
 REVIEW_GUIDE = (
     f'Ladybird commit/PR reviews: for a confirmed defect, the reviewer or coordinator must use {LEARNING_CLI} '
@@ -79,10 +80,14 @@ def diagnostic(response, command):
     # This CLI release exposes completed Bash output without its exit status.
     output = re.sub(r'\x1b\[[0-9;]*m', '', response)
     if re.search(r'''\.codex/hooks/learning\.py['"]?\s+check\b''', command):
-        if re.search(r'''\.codex/hooks/learning\.py['"]?\s+check\s+--incident\b''', command):
-            return None
+        # A retry accounts for its own diagnostics. Later commands can still fail.
+        parts = re.split(rf'^{re.escape(RETRY_MARKER)}([0-9]+)\r?$', output, flags=re.MULTILINE)
+        if len(parts) > 1:
+            output = parts[-1]
+            if status == int(parts[-2]):
+                status = None
         result = re.search(rf'^{re.escape(RESULT_MARKER)}(\d+)\s*\Z', output, re.MULTILINE)
-        if result:
+        if result and type(status) is not int:
             status = int(result[1])
             if status == 0:
                 return None
@@ -214,7 +219,8 @@ def verify(incident, command):
         with closing(database()) as db, db:
             db.execute('''UPDATE incidents SET verified = 1 WHERE id = ? AND disposition = 'pending'
                           AND verification_attempt = ?''', (incident, attempt[0]))
-    print(f'\n{RESULT_MARKER}{status}', flush=True)
+    marker = RETRY_MARKER if incident else RESULT_MARKER
+    print(f'\n{marker}{status}', flush=True)
     return status
 
 

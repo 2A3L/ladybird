@@ -89,6 +89,28 @@ class LearningTest(unittest.TestCase):
         self.assertNotIn('Pending', third_turn)
         self.assertEqual(len(json.loads(self.invoke('list').stdout)), 2)
 
+    def test_followup_after_incident_check(self):
+        note = self.observe('turn', 'initial', 'error[E0308]: mismatched types')
+        incident = re.search(r'[a-f0-9]{16}', note['hookSpecificOutput']['additionalContext'])[0]
+        (self.root / 'following.py').write_text("raise RuntimeError('independent follow-up')\n")
+        retry = f'python3 .codex/hooks/learning.py check --incident {incident} --'
+        for index, (command, text_signal, structured_signal) in enumerate((
+            (f'{retry} true && python3 following.py', 'Python RuntimeError', 'Python RuntimeError'),
+            (f'{retry} python3 following.py && true', None, None),
+            (f'{retry} true && true', None, None),
+            (f'{retry} true && false', None, 'Exit status 1'),
+            (f'{retry} true && python3 .codex/hooks/learning.py check -- false', 'Exit status 1', 'Exit status 1'),
+        )):
+            result = subprocess.run(['bash', '-c', command], cwd=self.root, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+            structured = {'exit_code': result.returncode, 'output': result.stdout}
+            for kind, response, expected in (('text', result.stdout, text_signal), ('structured', structured, structured_signal)):
+                observed = self.observe('turn', f'{index}-{kind}', response, command)
+                if expected:
+                    self.assertIn(expected, json.dumps(observed))
+                else:
+                    self.assertEqual(observed, {})
+
     def test_silent_failures_and_expected_lookups(self):
         self.assertEqual(self.observe('turn-a', 'grep', '', 'rg absent'), {})
         result = self.invoke('check', '--', sys.executable, '-c', 'raise SystemExit(7)')
