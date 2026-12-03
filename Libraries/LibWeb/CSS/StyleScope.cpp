@@ -370,8 +370,6 @@ void StyleScope::prepare_user_agent_rules(DOM::Document& document)
     Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(document.heap(), GC::captures(GC::Ref { document }), [](auto& document) {
         auto& sheet = default_stylesheet();
         publish_user_agent_sheet(sheet, document);
-        MediaEnvironmentSnapshot environment { document };
-        Parser::ValueParserFFI::rust_user_agent_style_sheet_index_ahead(sheet.native_sheet().handle(), environment.ffi_environment());
     }));
 
     // What only the process keeps goes some time after its last use, however idle the process is by then.
