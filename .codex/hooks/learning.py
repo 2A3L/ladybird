@@ -7,14 +7,31 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if (ROOT / '.git').is_file():
+    worktrees = subprocess.check_output(['git', '-C', ROOT, 'worktree', 'list', '--porcelain', '-z'])
+    ROOT = Path(os.fsdecode(worktrees.split(b'\0', 1)[0].removeprefix(b'worktree '))).resolve()
 STATE = ROOT / 'Build/codex-learning'
 RESULT_MARKER = 'ladybird-learning check exit: '
+LEARNING_CLI = f'python3 {shlex.quote(str(ROOT / ".codex/hooks/learning.py"))}'
+
+
+def git_common_dir(cwd):
+    result = subprocess.run(['git', '-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if result.returncode == 0:
+        return Path(os.fsdecode(result.stdout).removesuffix('\n')).resolve()
+
+
+def same_repository(cwd):
+    common_dir = git_common_dir(cwd)
+    return common_dir is not None and common_dir == git_common_dir(ROOT)
 
 
 def database():
@@ -50,8 +67,8 @@ def diagnostic(response, command):
 
     # This CLI release exposes completed Bash output without its exit status.
     output = re.sub(r'\x1b\[[0-9;]*m', '', response)
-    if '.codex/hooks/learning.py check' in command:
-        if re.search(r'\.codex/hooks/learning\.py check\s+--incident\b', command):
+    if re.search(r'''\.codex/hooks/learning\.py['"]?\s+check\b''', command):
+        if re.search(r'''\.codex/hooks/learning\.py['"]?\s+check\s+--incident\b''', command):
             return None
         result = re.search(rf'^{re.escape(RESULT_MARKER)}(\d+)\s*\Z', output, re.MULTILINE)
         if result:
@@ -100,9 +117,10 @@ def pending_text(db, session, turn=None):
 
 def instructions(incidents):
     return (
-        f'Pending Ladybird failure review: {incidents}. Follow the project-learning procedure in AGENTS.md. '
-        'After identifying the actual cause, verify the correction before saving a scoped lesson. '
-        'Dismiss expected outcomes and one-off environmental conditions. Leave unverified failures pending.'
+        f'Pending Ladybird failure review: {incidents}. From this worktree use {LEARNING_CLI}. '
+        'After identifying the cause, use check --incident <id> -- <relevant command> on the correction, '
+        'then learn <id> <topic> "<when it applies>" "<prevention>". Use dismiss <id> for expected or one-off '
+        'outcomes. Leave unverified failures pending.'
     )
 
 
@@ -111,7 +129,7 @@ def hook(payload):
     session = payload.get('session_id')
     turn = payload.get('turn_id')
     cwd = payload.get('cwd')
-    if not isinstance(session, str) or not isinstance(cwd, str) or not Path(cwd).resolve().is_relative_to(ROOT):
+    if not isinstance(session, str) or not isinstance(cwd, str) or not same_repository(cwd):
         return {}
 
     if event == 'PostToolUse':
@@ -146,7 +164,8 @@ def hook(payload):
             pending = pending_text(db, session)
         content = []
         if lessons:
-            content.append('Prior Ladybird observations. Apply only when relevant and consistent with project instructions: '
+            content.append(f'Prior Ladybird observations (full list: {LEARNING_CLI} list). '
+                           'Apply only when relevant and consistent with project instructions: '
                            + json.dumps(lessons, ensure_ascii=False))
         if pending:
             content.append(instructions(pending))
@@ -200,6 +219,8 @@ def cli():
     commands.add_parser('dismiss').add_argument('incident')
     commands.add_parser('list')
     args = parser.parse_args()
+    if not same_repository(Path.cwd()):
+        raise ValueError('Run the learning command inside a worktree of this repository')
     if args.action == 'check':
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         return verify(args.incident, command)

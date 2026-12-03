@@ -12,7 +12,8 @@ class LearningTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name) / 'main checkout'
+        subprocess.run(['git', 'init', '-q', self.root], check=True)
         self.script = self.root / '.codex/hooks/learning.py'
         self.script.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).with_name('learning.py'), self.script)
@@ -96,6 +97,42 @@ class LearningTest(unittest.TestCase):
 
         failure = json.dumps({'reason': 'compiler-message', 'message': {'level': 'error', 'code': {'code': 'E0382'}}})
         self.assertIn('Rust E0382', json.dumps(self.observe('turn-a', 'cargo', failure)))
+
+    def test_worktree_before_the_pilot_uses_main_store_and_excludes_other_repositories(self):
+        git = ['git', '-C', self.root]
+        subprocess.run([*git, '-c', 'user.name=Test', '-c', 'user.email=test@localhost',
+                        'commit', '--allow-empty', '-qm', 'Before pilot'], check=True)
+        linked = self.root.parent / 'linked checkout'
+        subprocess.run([*git, 'worktree', 'add', '-q', '--detach', linked], check=True)
+        cwd = linked / 'subdirectory'
+        cwd.mkdir()
+        clone = self.root / 'another clone'
+        subprocess.run(['git', 'clone', '-q', self.root, clone], check=True)
+        hooks = json.loads(Path(__file__).resolve().parents[1].joinpath('hooks.json').read_text())['hooks']
+
+        def dispatch(directory, event, session, **fields):
+            payload = dict(hook_event_name=event, cwd=str(directory), session_id=session, turn_id='turn', **fields)
+            result = subprocess.run(hooks[event][0]['hooks'][0]['command'], shell=True, cwd=directory,
+                                    input=json.dumps(payload), text=True, capture_output=True, check=True)
+            return json.loads(result.stdout)
+
+        note = dispatch(cwd, 'PostToolUse', 'author', tool_name='Bash', tool_use_id='compile',
+                        tool_input={'command': 'rustc example.rs'}, tool_response='error[E0308]: mismatched types')
+        incident = re.search(r'[a-f0-9]{16}', note['hookSpecificOutput']['additionalContext'])[0]
+        self.assertIn('learning.py', note['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(dispatch(self.root, 'UserPromptSubmit', 'other-session'), {})
+        check = subprocess.run([sys.executable, self.script, 'check', '--incident', incident, '--',
+                                sys.executable, '-c', 'from pathlib import Path; assert Path.cwd().name == "subdirectory"'],
+                               cwd=cwd, capture_output=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assert_learned(incident, 'shared-topic', 'When compiling', 'Check the type')
+        for directory in (self.root, cwd):
+            self.assertIn('shared-topic', json.dumps(dispatch(directory, 'UserPromptSubmit', 'new-session')))
+        self.assertFalse((linked / 'Build/codex-learning').exists())
+        self.assertEqual(dispatch(clone, 'UserPromptSubmit', 'author'), {})
+        self.assertEqual(self.hook('UserPromptSubmit', 'turn', cwd=str(clone)), {})
+        self.assertNotEqual(subprocess.run([sys.executable, self.script, 'list'], cwd=clone,
+                                          capture_output=True).returncode, 0)
 
 
 if __name__ == '__main__':

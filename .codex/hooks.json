@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/learning.py\"",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
             "timeout": 5
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/learning.py\"",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
             "timeout": 5
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/learning.py\"",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
             "timeout": 5
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/.codex/hooks/learning.py\"",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
             "timeout": 5
           }
         ]
