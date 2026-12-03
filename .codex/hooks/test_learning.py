@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -120,7 +121,7 @@ class LearningTest(unittest.TestCase):
                         tool_input={'command': 'rustc example.rs'}, tool_response='error[E0308]: mismatched types')
         incident = re.search(r'[a-f0-9]{16}', note['hookSpecificOutput']['additionalContext'])[0]
         self.assertIn('learning.py', note['hookSpecificOutput']['additionalContext'])
-        self.assertEqual(dispatch(self.root, 'UserPromptSubmit', 'other-session'), {})
+        self.assertNotIn(incident, json.dumps(dispatch(self.root, 'UserPromptSubmit', 'other-session')))
         check = subprocess.run([sys.executable, self.script, 'check', '--incident', incident, '--',
                                 sys.executable, '-c', 'from pathlib import Path; assert Path.cwd().name == "subdirectory"'],
                                cwd=cwd, capture_output=True)
@@ -133,6 +134,80 @@ class LearningTest(unittest.TestCase):
         self.assertEqual(self.hook('UserPromptSubmit', 'turn', cwd=str(clone)), {})
         self.assertNotEqual(subprocess.run([sys.executable, self.script, 'list'], cwd=clone,
                                           capture_output=True).returncode, 0)
+
+    def test_review_survives_green_checks_and_reaches_other_worktrees(self):
+        git = ['git', '-C', self.root, '-c', 'user.name=Test', '-c', 'user.email=test@localhost']
+        manual = self.root / 'Guide.md'
+        manual.write_text('Use the retired command.\n')
+        subprocess.run([*git, 'add', manual], check=True)
+        subprocess.run([*git, 'commit', '-qm', 'Publish guide'], check=True)
+        before = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+        linked = self.root.parent / 'review worktree'
+        subprocess.run([*git, 'worktree', 'add', '-q', '--detach', linked], check=True)
+        self.assertIn('report', json.dumps(self.hook('UserPromptSubmit', 'a', cwd=str(linked))))
+        self.assertFalse((self.root / 'Build/codex-learning/learning.sqlite3').exists())
+        self.assertEqual(self.observe('a', 'format', {'exit_code': 0, 'output': 'OK'}), {})
+
+        observed = 'The guide directs new users to the retired command.'
+        report = self.invoke('report', 'HEAD', 'guide-command', observed)
+        self.assertEqual(report.returncode, 0, report.stderr)
+        incident = report.stdout.strip()
+        self.assertEqual(self.invoke('report', before, 'guide-command', observed).stdout.strip(), incident)
+        other = self.invoke('report', before, 'guide-location', 'The index points to an empty section.')
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertNotEqual(other.stdout.strip(), incident)
+        self.assertNotEqual(self.invoke('report', 'absent-ref', 'guide-command', observed).returncode, 0)
+        self.assertNotEqual(self.invoke('report', before, 'guide-command', ' ').returncode, 0)
+        private = self.observe('a', 'compile', 'error[E0308]: mismatched types')
+        private_id = re.search(r'[a-f0-9]{16}', json.dumps(private))[0]
+        shared = json.dumps(self.hook('UserPromptSubmit', 'b', cwd=str(linked), session_id='reviewer'))
+        self.assertIn(incident, shared)
+        self.assertNotIn(private_id, shared)
+        self.assertEqual(self.hook('Stop', 'b', session_id='reviewer', stop_hook_active=False), {})
+
+        learn = ('learn', incident, 'guide-command', 'Changing an entry point', 'Follow the printed command.')
+        self.assertNotEqual(self.invoke(*learn).returncode, 0)
+        self.verify(incident, sys.executable, '-c', 'pass', success=False)
+        self.assertNotEqual(self.invoke('confirm-review', incident, before, 'Looks fixed.').returncode, 0)
+        self.assertNotEqual(self.invoke(*learn).returncode, 0)
+        manual.write_text('Use the current command.\n')
+        subprocess.run([*git, 'commit', '-qam', 'Correct guide'], check=True)
+        fixed = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+        evidence = 'Read Guide.md on the fixed revision and followed the current command.'
+        self.assertNotEqual(self.invoke('confirm-review', incident, 'absent-ref', evidence).returncode, 0)
+        self.assertNotEqual(self.invoke('confirm-review', incident, fixed, ' ').returncode, 0)
+        self.assertNotEqual(self.invoke('confirm-review', incident, fixed, observed).returncode, 0)
+        confirmed = self.invoke('confirm-review', incident, fixed, evidence)
+        self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
+        final_evidence = 'Ran the current command from the published guide on the final revision.'
+        self.assertEqual(self.invoke('confirm-review', incident, fixed, final_evidence).returncode, 0)
+        subprocess.run([*git, 'commit', '--amend', '-qm', 'Correct published guide'], check=True)
+        final_revision = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+        self.assertNotEqual(final_revision, fixed)
+        self.assertEqual(self.invoke('confirm-review', incident, final_revision, final_evidence).returncode, 0)
+        self.assertEqual(self.invoke(*learn).returncode, 0)
+        self.assertNotEqual(self.invoke('confirm-review', incident, fixed, evidence).returncode, 0)
+        self.assertEqual(self.invoke('dismiss', other.stdout.strip()).returncode, 0)
+        repeated = self.invoke('report', before, 'guide-command', observed)
+        self.assertEqual(repeated.stdout.strip(), incident)
+        reviews = json.loads(self.invoke('reviews').stdout)
+        self.assertEqual(len(reviews), 2)
+        finding = next(row for row in reviews if row['id'] == incident)
+        self.assertEqual((finding['reviewed_revision'], finding['observed'], finding['disposition']),
+                         (before, observed, 'learned'))
+        self.assertEqual((finding['corrected_revision'], finding['evidence']), (final_revision, final_evidence))
+        self.assertIn('Follow the printed command.', json.dumps(self.hook('UserPromptSubmit', 'c', cwd=str(linked))))
+
+    def test_existing_store_gains_reviews_without_changing_lessons(self):
+        note = self.observe('a', 'tool-a', 'error[E0308]: mismatched types')
+        incident = re.search(r'[a-f0-9]{16}', json.dumps(note))[0]
+        self.verify(incident, sys.executable, '-c', 'pass')
+        self.assert_learned(incident, 'old-topic', 'Old context', 'Old prevention')
+        before = json.loads(self.invoke('list').stdout)
+        with sqlite3.connect(self.root / 'Build/codex-learning/learning.sqlite3') as db:
+            db.execute('DROP TABLE IF EXISTS reviews')
+        self.assertEqual(json.loads(self.invoke('reviews').stdout), [])
+        self.assertEqual(json.loads(self.invoke('list').stdout), before)
 
 
 if __name__ == '__main__':

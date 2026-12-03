@@ -20,6 +20,13 @@ if (ROOT / '.git').is_file():
 STATE = ROOT / 'Build/codex-learning'
 RESULT_MARKER = 'ladybird-learning check exit: '
 LEARNING_CLI = f'python3 {shlex.quote(str(ROOT / ".codex/hooks/learning.py"))}'
+REVIEW_GUIDE = (
+    f'Ladybird commit/PR reviews: for a confirmed defect, the reviewer or coordinator must use {LEARNING_CLI} '
+    'report <reviewed-commit> <finding-key> "<observed defect>", even with green checks. Limit each text field to 250 characters. '
+    'Keep the ID pending until another reviewer checks the corrected commit and records the outcome with '
+    'confirm-review <id> <fixed-commit> "<evidence>". Then learn a reusable prevention or dismiss. '
+    'Keep a regression test when the defect is repeatable.'
+)
 
 
 def git_common_dir(cwd):
@@ -50,6 +57,10 @@ def database():
         CREATE TABLE IF NOT EXISTS lessons (
             topic TEXT PRIMARY KEY, applies_when TEXT NOT NULL, prevention TEXT NOT NULL,
             incident TEXT NOT NULL REFERENCES incidents(id)
+        );
+        CREATE TABLE IF NOT EXISTS reviews (
+            incident TEXT PRIMARY KEY REFERENCES incidents(id), reviewed_revision TEXT NOT NULL,
+            finding_key TEXT NOT NULL, corrected_revision TEXT, evidence TEXT
         );
     ''')
     return db
@@ -150,6 +161,8 @@ def hook(payload):
         return context(event, instructions(f'{incident} ({signal})')) if inserted else {}
 
     if not STATE.exists():
+        if event in ('UserPromptSubmit', 'SessionStart'):
+            return context(event, REVIEW_GUIDE)
         return {}
     if event == 'Stop' and isinstance(turn, str) and payload.get('stop_hook_active') is False:
         with closing(database()) as db:
@@ -162,14 +175,19 @@ def hook(payload):
                 '''SELECT topic, applies_when, prevention FROM lessons JOIN incidents ON lessons.incident = incidents.id
                    ORDER BY incidents.rowid DESC LIMIT 8''')]
             pending = pending_text(db, session)
-        content = []
+            shared = [row[0] for row in db.execute(
+                """SELECT id FROM reviews JOIN incidents ON id = incident WHERE disposition = 'pending'
+                   ORDER BY incidents.rowid DESC LIMIT 5""")]
+        content = [REVIEW_GUIDE]
+        if shared:
+            content.append('Open project review findings (use reviews for details and the full list): ' + ', '.join(shared))
         if lessons:
             content.append(f'Prior Ladybird observations (full list: {LEARNING_CLI} list). '
                            'Apply only when relevant and consistent with project instructions: '
                            + json.dumps(lessons, ensure_ascii=False))
         if pending:
             content.append(instructions(pending))
-        return context(event, '\n'.join(content)) if content else {}
+        return context(event, '\n'.join(content))
     return {}
 
 
@@ -179,6 +197,8 @@ def verify(incident, command):
     attempt = None
     if incident:
         with closing(database()) as db, db:
+            if db.execute('SELECT 1 FROM reviews WHERE incident = ?', (incident,)).fetchone():
+                raise ValueError('Use confirm-review with the corrected commit and independently observed evidence')
             attempt = db.execute('''UPDATE incidents SET verification_attempt = verification_attempt + 1, verified = 0
                                     WHERE id = ? AND disposition = 'pending' RETURNING verification_attempt''', (incident,)).fetchone()
             if attempt is None:
@@ -205,12 +225,49 @@ def short_text(value):
     return value
 
 
+def commit_revision(ref):
+    result = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}'],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ValueError('The review revision must resolve to a local Git commit')
+    return result.stdout.strip()
+
+
+def record_review(db, revision, key, observed):
+    incident = 'review-' + hashlib.sha256(json.dumps([revision, key]).encode()).hexdigest()[:16]
+    db.execute("""INSERT OR IGNORE INTO incidents (id, session, turn, tool_call, diagnostic)
+                  VALUES (?, '', '', '', ?)""", (incident, observed))
+    db.execute('INSERT OR IGNORE INTO reviews (incident, reviewed_revision, finding_key) VALUES (?, ?, ?)',
+               (incident, revision, key))
+    return incident
+
+
+def confirm_review(db, incident, revision, evidence):
+    updated = db.execute("""UPDATE reviews SET corrected_revision = ?, evidence = ?
+                            WHERE incident = ? AND reviewed_revision != ?
+                              AND incident IN (SELECT id FROM incidents WHERE disposition = 'pending'
+                                               AND diagnostic != ? COLLATE NOCASE)""",
+                         (revision, evidence, incident, revision, evidence))
+    if not updated.rowcount:
+        raise ValueError('Use an open review, a different corrected commit, and evidence from checking the correction')
+    db.execute('UPDATE incidents SET verified = 1 WHERE id = ?', (incident,))
+
+
 def cli():
     parser = argparse.ArgumentParser(description='Record and apply verified Ladybird development lessons')
     commands = parser.add_subparsers(dest='action', required=True)
     check = commands.add_parser('check')
     check.add_argument('--incident')
     check.add_argument('command', nargs=argparse.REMAINDER)
+    report = commands.add_parser('report', help='record a review finding at its exact commit')
+    report.add_argument('revision')
+    report.add_argument('finding_key', type=short_text)
+    report.add_argument('observed', type=short_text)
+    confirm = commands.add_parser('confirm-review', help='record independent observation of a corrected commit')
+    confirm.add_argument('incident')
+    confirm.add_argument('revision')
+    confirm.add_argument('evidence', type=short_text)
+    commands.add_parser('reviews', help='show findings, dispositions and verification evidence')
     learn = commands.add_parser('learn')
     learn.add_argument('incident')
     learn.add_argument('topic', type=short_text)
@@ -226,6 +283,18 @@ def cli():
         return verify(args.incident, command)
 
     with closing(database()) as db, db:
+        if args.action == 'report':
+            print(record_review(db, commit_revision(args.revision), args.finding_key, args.observed))
+            return 0
+        if args.action == 'confirm-review':
+            confirm_review(db, args.incident, commit_revision(args.revision), args.evidence)
+            return 0
+        if args.action == 'reviews':
+            rows = db.execute('''SELECT id, reviewed_revision, finding_key, diagnostic AS observed, disposition,
+                                        corrected_revision, evidence FROM reviews JOIN incidents ON id = incident
+                                 ORDER BY incidents.rowid DESC''')
+            print(json.dumps([dict(row) for row in rows], indent=2, ensure_ascii=False))
+            return 0
         if args.action == 'list':
             lessons = [dict(row) for row in db.execute('SELECT * FROM lessons ORDER BY topic')]
             print(json.dumps(lessons, indent=2, ensure_ascii=False))
