@@ -69,11 +69,12 @@ private:
     HeapRegionBaseCopyRegistration m_registration { m_base };
 };
 
-// NB: Every translation unit that decodes includes this header, so the copy of its shared object is constructed and
-//     registered before the dynamic initialization of anything that it defines after including it. No cell exists
-//     before the region does, so the copy holds the base by the time anything decodes a cell pointer.
+// Register the shared object's copy before its static users. A separately defined copy uses early initialization,
+// and the inline copy is defined before its users in each translation unit.
 #if defined(AK_OS_WINDOWS)
 inline HeapRegionBaseCopy heap_region_base_copy;
+#elif defined(GC_HEAP_REGION_BASE_COPY_OUT_OF_LINE)
+[[gnu::visibility("hidden")]] extern HeapRegionBaseCopy heap_region_base_copy;
 #else
 [[gnu::visibility("hidden")]] inline HeapRegionBaseCopy heap_region_base_copy;
 #endif

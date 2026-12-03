@@ -118,6 +118,11 @@ set_target_properties(LibJSObjects PROPERTIES DEFINE_SYMBOL LibJS_EXPORTS)
 ladybird_generate_export_header(LibJSObjects js BASE_NAME LibJS)
 
 if (LIBJS_FOLDED_INTO_LIBWEB)
+    if (LINUX AND BUILD_SHARED_LIBS)
+        target_sources(LibJSObjects PRIVATE HeapRegionBaseCopy.cpp)
+        target_compile_definitions(LibJSObjects PRIVATE GC_HEAP_REGION_BASE_COPY_OUT_OF_LINE)
+    endif()
+
     # LibJS is what a target that also uses LibWeb links: LibWeb's library holds the objects and the runtime.
     add_library(LibJS INTERFACE)
     target_link_libraries(LibJS INTERFACE LibWeb LibJSHeaders)
@@ -132,6 +137,9 @@ if (LIBJS_FOLDED_INTO_LIBWEB)
         $<TARGET_OBJECTS:LibJSObjects>
         LibJSHeaders libjs_rust AK LibCore LibGC LibSyntax LibTextCodec
     )
+    if (LINUX AND BUILD_SHARED_LIBS)
+        target_compile_definitions(LibJSStandalone INTERFACE GC_HEAP_REGION_BASE_COPY_OUT_OF_LINE)
+    endif()
     if ((LINUX OR BSD) AND BUILD_SHARED_LIBS)
         # The tool's copy of the runtime, with its Rust standard library, stays out of its dynamic symbol table, as the
         # copy in LibJS's own library does.

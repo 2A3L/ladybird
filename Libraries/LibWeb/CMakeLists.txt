@@ -993,6 +993,9 @@ ladybird_lib(LibWeb web EXPLICIT_SYMBOL_EXPORT)
 # LibJS's headers.
 target_sources(LibWeb PRIVATE $<TARGET_OBJECTS:LibJSObjects>)
 target_compile_definitions(LibWeb PRIVATE LibJS_EXPORTS)
+if (LINUX AND BUILD_SHARED_LIBS AND LIBJS_FOLDED_INTO_LIBWEB)
+    target_compile_definitions(LibWeb PRIVATE GC_HEAP_REGION_BASE_COPY_OUT_OF_LINE)
+endif()
 target_link_libraries(LibWeb PUBLIC LibCompositing LibWebCommon LibJSHeaders)
 
 target_link_libraries(LibWeb PRIVATE LibCore LibCrypto LibHTTP LibGfx LibIPC LibRegex LibSyntax LibTextCodec LibUnicode LibAudio LibMedia LibMediaClient LibXML LibURL LibTLS LibRequests LibGC LibImageDecoderClient LibThreading LibWebRTCClient)
