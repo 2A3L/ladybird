@@ -276,14 +276,54 @@ class LearningTest(unittest.TestCase):
         self.assertIn(incident, message)
         self.assertEqual(self.hook('Stop', 'a', stop_hook_active=False)['decision'], 'block')
 
+    def test_listing_without_a_store_creates_no_state(self):
+        self.root.chmod(0o500)
+        try:
+            for query in ((), ('cursor', 'neutrality')):
+                with self.subTest(query=query):
+                    listed = self.invoke('list', *query)
+                    self.assertEqual(listed.returncode, 0, listed.stderr)
+                    self.assertEqual(json.loads(listed.stdout), [])
+                    self.assertFalse((self.root / 'Build').exists())
+        finally:
+            self.root.chmod(0o700)
+
+    def test_listing_rejects_symlinked_state(self):
+        other = self.root.parent / 'other store'
+        build = self.root / 'Build'
+        build.symlink_to(other, target_is_directory=True)
+        listed = self.invoke('list')
+        self.assertNotEqual(listed.returncode, 0)
+        self.assertIn('Learning state must stay inside this checkout', listed.stderr)
+        self.assertFalse(other.exists())
+
+        build.unlink()
+        state = build / 'codex-learning'
+        state.mkdir(parents=True)
+        (state / 'learning.sqlite3').symlink_to(other)
+        listed = self.invoke('list', 'cursor')
+        self.assertNotEqual(listed.returncode, 0)
+        self.assertIn('Learning state must stay inside this checkout', listed.stderr)
+        self.assertFalse(other.exists())
+
     def test_existing_store_gains_reviews_without_changing_lessons(self):
         note = self.observe('a', 'tool-a', 'error[E0308]: mismatched types')
         incident = re.search(r'[a-f0-9]{16}', json.dumps(note))[0]
         self.verify(incident, sys.executable, '-c', 'pass')
         self.assert_learned(incident, 'old-topic', 'Old context', 'Old prevention')
         before = json.loads(self.invoke('list').stdout)
-        with sqlite3.connect(self.root / 'Build/codex-learning/learning.sqlite3') as db:
+        path = self.root / 'Build/codex-learning/learning.sqlite3'
+        with sqlite3.connect(path) as db:
             db.execute('DROP TABLE IF EXISTS reviews')
+        path.chmod(0o400)
+        try:
+            listed = self.invoke('list', '--', 'old-topic')
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            self.assertEqual(json.loads(listed.stdout), before)
+            with sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True) as db:
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name = 'reviews'").fetchone())
+        finally:
+            path.chmod(0o600)
         self.assertEqual(json.loads(self.invoke('reviews').stdout), [])
         self.assertEqual(json.loads(self.invoke('list').stdout), before)
 

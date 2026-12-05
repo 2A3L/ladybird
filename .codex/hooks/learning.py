@@ -45,11 +45,20 @@ def same_repository(cwd):
     return common_dir is not None and common_dir == git_common_dir(ROOT)
 
 
-def database():
-    if STATE.resolve() != STATE or (STATE / 'learning.sqlite3').is_symlink():
+def database(*, read_only=False):
+    path = STATE / 'learning.sqlite3'
+    if STATE.resolve() != STATE or path.is_symlink():
         raise ValueError('Learning state must stay inside this checkout')
+    if read_only:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return None
+        db = sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True, timeout=2)
+        db.row_factory = sqlite3.Row
+        return db
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(STATE / 'learning.sqlite3', timeout=2)
+    db = sqlite3.connect(path, timeout=2)
     db.row_factory = sqlite3.Row
     db.executescript('''
         CREATE TABLE IF NOT EXISTS incidents (
@@ -307,6 +316,18 @@ def confirm_review(db, incident, revision, evidence):
     db.execute('UPDATE incidents SET verified = 1 WHERE id = ?', (incident,))
 
 
+def list_lessons(topic):
+    db = database(read_only=True)
+    if db is None:
+        return []
+    with closing(db):
+        query = 'SELECT * FROM lessons'
+        if topic is not None:
+            exact = db.execute(query + ' WHERE topic = ?', (topic,)).fetchone()
+            return [dict(exact)] if exact else matching_lessons(db, topic, minimum=1, limit=2)
+        return [dict(row) for row in db.execute(query + ' ORDER BY topic')]
+
+
 def cli():
     parser = argparse.ArgumentParser(description='Record and apply verified Ladybird development lessons')
     commands = parser.add_subparsers(dest='action', required=True)
@@ -336,6 +357,10 @@ def cli():
     if args.action == 'check':
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         return verify(args.incident, command)
+    if args.action == 'list':
+        topic = ' '.join(args.terms) if args.terms else None
+        print(json.dumps(list_lessons(topic), indent=2, ensure_ascii=False))
+        return 0
 
     with closing(database()) as db, db:
         if args.action == 'report':
@@ -349,16 +374,6 @@ def cli():
                                         corrected_revision, evidence FROM reviews JOIN incidents ON id = incident
                                  ORDER BY incidents.rowid DESC''')
             print(json.dumps([dict(row) for row in rows], indent=2, ensure_ascii=False))
-            return 0
-        if args.action == 'list':
-            query = 'SELECT * FROM lessons'
-            if args.terms:
-                topic = ' '.join(args.terms)
-                exact = db.execute(query + ' WHERE topic = ?', (topic,)).fetchone()
-                lessons = [dict(exact)] if exact else matching_lessons(db, topic, minimum=1, limit=2)
-            else:
-                lessons = [dict(row) for row in db.execute(query + ' ORDER BY topic')]
-            print(json.dumps(lessons, indent=2, ensure_ascii=False))
             return 0
         if args.action == 'dismiss':
             updated = db.execute("UPDATE incidents SET disposition = 'dismissed' WHERE id = ? AND disposition = 'pending'", (args.incident,))
