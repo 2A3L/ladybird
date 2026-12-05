@@ -11,6 +11,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,11 +23,13 @@ RESULT_MARKER = 'ladybird-learning check exit: '
 RETRY_MARKER = 'ladybird-learning incident check exit: '
 LEARNING_CLI = f'python3 {shlex.quote(str(ROOT / ".codex/hooks/learning.py"))}'
 REVIEW_GUIDE = (
-    f'Ladybird commit/PR reviews: for a confirmed defect, the reviewer or coordinator must use {LEARNING_CLI} '
-    'report <reviewed-commit> <finding-key> "<observed defect>", even with green checks. Limit each text field to 250 characters. '
-    'Keep the ID pending until another reviewer checks the corrected commit and records the outcome with '
-    'confirm-review <id> <fixed-commit> "<evidence>". Then learn a reusable prevention or dismiss. '
-    'Keep a regression test when the defect is repeatable.'
+    f'Ladybird learning: {LEARNING_CLI}. '
+    'Find lessons with list <terms>. Report confirmed review defects with report, then confirm-review and learn.'
+)
+GENERIC_TERMS = set(
+    'the and for with this that use using when from into how you your before after should '
+    'para por con las los una unos unas del que como esta este esto cuando antes sobre '
+    'haz quiero necesito revisar comprueba comprobar verify test check project proyecto'.split()
 )
 
 
@@ -140,6 +143,52 @@ def instructions(incidents):
     )
 
 
+def terms(text):
+    normalized = unicodedata.normalize('NFKD', text.casefold())
+    folded = ''.join(char for char in normalized if not unicodedata.combining(char))
+    return set(re.findall(r'[^\W_]{3,}', folded)) - GENERIC_TERMS
+
+
+def matching_lessons(db, query, *, minimum, limit):
+    asked = terms(query)
+    if not asked:
+        return []
+    hits = []
+    rows = db.execute('''SELECT lessons.* FROM lessons JOIN incidents ON lessons.incident = incidents.id
+                         ORDER BY incidents.rowid DESC''')
+    for row in rows:
+        score = len(asked & terms(row['topic'] + ' ' + row['applies_when']))
+        if score >= minimum:
+            hits.append((score, dict(row)))
+    return [row for _, row in sorted(hits, key=lambda hit: -hit[0])[:limit]]
+
+
+def select_context(session, blocks, reset):
+    cache_path = STATE / 'hook-context.sqlite3'
+    try:
+        if STATE.resolve() != STATE or cache_path.is_symlink():
+            return [text for _, _, text in blocks]
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with closing(sqlite3.connect(cache_path, timeout=0.2)) as db, db:
+            db.execute('''CREATE TABLE IF NOT EXISTS context_deliveries (
+                session TEXT NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL,
+                PRIMARY KEY (session, scope, key)
+            )''')
+            if reset:
+                db.execute("DELETE FROM context_deliveries WHERE session = ? AND scope = 'pilot'", (session,))
+            selected = []
+            for key, version, text in blocks:
+                digest = hashlib.sha256(json.dumps(version, sort_keys=True).encode()).hexdigest()
+                changed = db.execute('''INSERT INTO context_deliveries VALUES (?, 'pilot', ?, ?)
+                    ON CONFLICT (session, scope, key) DO UPDATE SET digest = excluded.digest
+                    WHERE context_deliveries.digest != excluded.digest''', (session, key, digest)).rowcount
+                if changed:
+                    selected.append(text)
+            return selected
+    except (OSError, sqlite3.Error):
+        return [text for _, _, text in blocks]
+
+
 def hook(payload):
     event = payload.get('hook_event_name')
     session = payload.get('session_id')
@@ -165,34 +214,33 @@ def hook(payload):
                                   (incident, session, turn, call, signal)).rowcount
         return context(event, instructions(f'{incident} ({signal})')) if inserted else {}
 
-    if not STATE.exists():
-        if event in ('UserPromptSubmit', 'SessionStart'):
-            return context(event, REVIEW_GUIDE)
-        return {}
-    if event == 'Stop' and isinstance(turn, str) and payload.get('stop_hook_active') is False:
+    have_store = (STATE / 'learning.sqlite3').is_file()
+    if have_store and event == 'Stop' and isinstance(turn, str) and payload.get('stop_hook_active') is False:
         with closing(database()) as db:
             pending = pending_text(db, session, turn)
         return {'decision': 'block', 'reason': instructions(pending)} if pending else {}
 
     if event in ('UserPromptSubmit', 'SessionStart'):
-        with closing(database()) as db:
-            lessons = [dict(row) for row in db.execute(
-                '''SELECT topic, applies_when, prevention FROM lessons JOIN incidents ON lessons.incident = incidents.id
-                   ORDER BY incidents.rowid DESC LIMIT 8''')]
-            pending = pending_text(db, session)
-            shared = [row[0] for row in db.execute(
-                """SELECT id FROM reviews JOIN incidents ON id = incident WHERE disposition = 'pending'
-                   ORDER BY incidents.rowid DESC LIMIT 5""")]
-        content = [REVIEW_GUIDE]
-        if shared:
-            content.append('Open project review findings (use reviews for details and the full list): ' + ', '.join(shared))
-        if lessons:
-            content.append(f'Prior Ladybird observations (full list: {LEARNING_CLI} list). '
-                           'Apply only when relevant and consistent with project instructions: '
-                           + json.dumps(lessons, ensure_ascii=False))
-        if pending:
-            content.append(instructions(pending))
-        return context(event, '\n'.join(content))
+        blocks = [('guide', REVIEW_GUIDE, REVIEW_GUIDE)]
+        if have_store:
+            with closing(database()) as db:
+                prompt = payload.get('prompt')
+                lessons = matching_lessons(db, prompt, minimum=2, limit=1) if isinstance(prompt, str) else []
+                pending = pending_text(db, session)
+                shared = [row[0] for row in db.execute(
+                    """SELECT id FROM reviews JOIN incidents ON id = incident WHERE disposition = 'pending'
+                       ORDER BY incidents.rowid DESC LIMIT 5""")]
+            if shared:
+                notice = f'Open review findings: {", ".join(shared)}. Inspect with {LEARNING_CLI} reviews.'
+                blocks.append(('reviews', shared, notice))
+            for lesson in lessons:
+                topic = lesson['topic']
+                notice = f'Ladybird lesson {topic}. Open if needed: {LEARNING_CLI} list -- {shlex.quote(topic)}'
+                blocks.append(('lesson:' + topic, lesson, notice))
+            if pending:
+                blocks.append(('failures', pending, instructions(pending)))
+        content = select_context(session, blocks, reset=event == 'SessionStart')
+        return context(event, '\n'.join(content)) if content else {}
     return {}
 
 
@@ -280,7 +328,8 @@ def cli():
     learn.add_argument('applies_when', type=short_text)
     learn.add_argument('prevention', type=short_text)
     commands.add_parser('dismiss').add_argument('incident')
-    commands.add_parser('list')
+    listing = commands.add_parser('list')
+    listing.add_argument('terms', nargs='*', help='show an exact topic or up to two matching lessons')
     args = parser.parse_args()
     if not same_repository(Path.cwd()):
         raise ValueError('Run the learning command inside a worktree of this repository')
@@ -302,7 +351,13 @@ def cli():
             print(json.dumps([dict(row) for row in rows], indent=2, ensure_ascii=False))
             return 0
         if args.action == 'list':
-            lessons = [dict(row) for row in db.execute('SELECT * FROM lessons ORDER BY topic')]
+            query = 'SELECT * FROM lessons'
+            if args.terms:
+                topic = ' '.join(args.terms)
+                exact = db.execute(query + ' WHERE topic = ?', (topic,)).fetchone()
+                lessons = [dict(exact)] if exact else matching_lessons(db, topic, minimum=1, limit=2)
+            else:
+                lessons = [dict(row) for row in db.execute(query + ' ORDER BY topic')]
             print(json.dumps(lessons, indent=2, ensure_ascii=False))
             return 0
         if args.action == 'dismiss':

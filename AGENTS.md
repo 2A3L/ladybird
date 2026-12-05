@@ -147,7 +147,9 @@ Before delivery, inspect the final diff against the intended base, justify every
 
 ## Local Codex project learning
 
-Use applicable learned observations before choosing a command or implementing a change. In the main checkout the learning command is `python3 .codex/hooks/learning.py`. The hook prints its full path for use from linked worktrees, including branches that predate the pilot. Run it from the worktree you are testing. Linked worktrees share the main checkout's ignored `Build/codex-learning/` store. Separate clones have their own store. Use `list` to see all lessons. The hook supports Bash diagnostics and can see silent failures when you run `check -- <command> [arguments]` with the learning command.
+In the main checkout the learning command is `python3 .codex/hooks/learning.py`. The hook provides its full path in linked worktrees. Run it from the worktree you are testing. Linked worktrees share the main checkout's ignored `Build/codex-learning/` store. Separate clones have their own store.
+
+The hook offers a relevant lesson title. Open the full lesson with `list <topic>` only if it can help and you do not recall the guidance. During a goal, use `list <specific terms>` on a substantial change of topic if earlier evidence could change what you do. Use `list` for an intentional full review. Run `check -- <command> [arguments]` for Bash checks whose failures might be silent.
 
 When Codex reports a pending incident, diagnose the failed assumption. After correcting it, run a relevant check with `check --incident <id> -- <command> [arguments]`. If it succeeds, use `learn <id> <topic> '<when it applies>' '<what to check or do before acting>'`. Reuse the same topic for the same underlying mistake. Dismiss expected outcomes and one-off conditions with `dismiss <id>`. Keep unresolved failures pending. Save only reusable observations supported by evidence, and omit raw terminal output, credentials, and temporary paths.
 

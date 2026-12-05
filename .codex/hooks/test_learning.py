@@ -70,8 +70,11 @@ class LearningTest(unittest.TestCase):
         self.assert_learned(start, topic, *fields)
         self.assertEqual(self.hook('Stop', 'turn-a', stop_hook_active=False), {})
 
-        second_turn = self.hook('UserPromptSubmit', 'turn-b')['hookSpecificOutput']['additionalContext']
+        second_turn = self.hook('UserPromptSubmit', 'turn-b',
+                                prompt='Convert external counts to a usize parameter.')
+        second_turn = second_turn['hookSpecificOutput']['additionalContext']
         self.assertIn(topic, second_turn)
+        self.assertNotIn(fields[1], second_turn)
         read_old = 'import json; print(json.loads(\'{"latency_profiles": 195}\')["profiles"])'
         result = subprocess.run([sys.executable, '-c', read_old], text=True, capture_output=True, timeout=10)
         self.assertIn("KeyError: 'profiles'", result.stderr)
@@ -83,8 +86,9 @@ class LearningTest(unittest.TestCase):
         self.verify(second, sys.executable, '-c', read_supported)
         self.assert_learned(second, 'receipt-schema', 'Reading archived latency receipts', 'Inspect the verified schema and exercise fixtures for older receipts before running the campaign.')
 
-        third_turn = self.hook('UserPromptSubmit', 'turn-c')['hookSpecificOutput']['additionalContext']
-        self.assertIn(topic, third_turn)
+        third_turn = self.hook('UserPromptSubmit', 'turn-c', prompt='Read archived latency receipts.')
+        third_turn = third_turn['hookSpecificOutput']['additionalContext']
+        self.assertNotIn(topic, third_turn)
         self.assertIn('receipt-schema', third_turn)
         self.assertNotIn('Pending', third_turn)
         self.assertEqual(len(json.loads(self.invoke('list').stdout)), 2)
@@ -149,8 +153,10 @@ class LearningTest(unittest.TestCase):
                                cwd=cwd, capture_output=True)
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assert_learned(incident, 'shared-topic', 'When compiling', 'Check the type')
-        for directory in (self.root, cwd):
-            self.assertIn('shared-topic', json.dumps(dispatch(directory, 'UserPromptSubmit', 'new-session')))
+        prompt = 'Find my shared topic when compiling.'
+        self.assertIn('shared-topic', json.dumps(dispatch(self.root, 'UserPromptSubmit', 'reader', prompt=prompt)))
+        self.assertEqual(dispatch(cwd, 'UserPromptSubmit', 'reader', prompt=prompt), {})
+        self.assertIn('shared-topic', json.dumps(dispatch(cwd, 'UserPromptSubmit', 'new-reader', prompt=prompt)))
         self.assertFalse((linked / 'Build/codex-learning').exists())
         self.assertEqual(dispatch(clone, 'UserPromptSubmit', 'author'), {})
         self.assertEqual(self.hook('UserPromptSubmit', 'turn', cwd=str(clone)), {})
@@ -218,7 +224,57 @@ class LearningTest(unittest.TestCase):
         self.assertEqual((finding['reviewed_revision'], finding['observed'], finding['disposition']),
                          (before, observed, 'learned'))
         self.assertEqual((finding['corrected_revision'], finding['evidence']), (final_revision, final_evidence))
-        self.assertIn('Follow the printed command.', json.dumps(self.hook('UserPromptSubmit', 'c', cwd=str(linked))))
+        message = json.dumps(self.hook('UserPromptSubmit', 'c', cwd=str(linked), prompt='Fix the guide command.'))
+        self.assertIn('guide-command', message)
+        self.assertNotIn('Follow the printed command.', message)
+
+    def test_lesson_notice_is_selective_and_only_repeated_after_change_or_compaction(self):
+        first = self.observe('a', 'tool-first', 'error[E0308]: mismatched types')
+        incident = re.search(r'[a-f0-9]{16}', json.dumps(first))[0]
+        self.verify(incident, sys.executable, '-c', 'pass')
+        topic = 'cursor-neutrality'
+        prevention = 'Keep current and previous cursor state independent.'
+        self.assert_learned(incident, topic, 'Reusing the feature under a shared iterator', prevention)
+        second = self.observe('a', 'tool-second', 'error[E0308]: mismatched types')
+        another = re.search(r'[a-f0-9]{16}', json.dumps(second))[0]
+        self.verify(another, sys.executable, '-c', 'pass')
+        self.assert_learned(another, 'keyboard-event', 'Handle visible UI shortcuts', 'Use the event result.')
+
+        irrelevant = json.dumps(self.hook('UserPromptSubmit', 'a', prompt='Translate this email.'))
+        self.assertNotIn(topic, irrelevant)
+        self.assertNotIn('keyboard-event', irrelevant)
+        prompt = 'Check cursor neutrality on a shared iterator.'
+        announcement = json.dumps(self.hook('UserPromptSubmit', 'b', prompt=prompt))
+        self.assertIn(topic, announcement)
+        self.assertNotIn(prevention, announcement)
+        self.assertNotIn('keyboard-event', announcement)
+        self.assertEqual(self.hook('UserPromptSubmit', 'c', prompt=prompt), {})
+        self.assertEqual(self.hook('UserPromptSubmit', 'd', prompt='Check a cursor.'), {})
+        self.assertIn(topic, json.dumps(self.hook('UserPromptSubmit', 'c', prompt=prompt, session_id='new-session')))
+        exact, = json.loads(self.invoke('list', '--', topic).stdout)
+        self.assertEqual(exact['prevention'], prevention)
+        searched, = json.loads(self.invoke('list', 'shared', 'iterator').stdout)
+        self.assertEqual(searched, exact)
+        self.assertEqual(json.loads(self.invoke('list', 'irrelevant').stdout), [])
+
+        compact = json.dumps(self.hook('SessionStart', 'e'))
+        self.assertNotIn(topic, compact)
+        self.assertIn(topic, json.dumps(self.hook('UserPromptSubmit', 'f', prompt=prompt)))
+
+        with sqlite3.connect(self.root / 'Build/codex-learning/learning.sqlite3') as db:
+            db.execute('UPDATE lessons SET prevention = ? WHERE topic = ?', ('New prevention.', topic))
+        updated = json.dumps(self.hook('UserPromptSubmit', 'g', prompt=prompt))
+        self.assertIn(topic, updated)
+        self.assertNotIn('New prevention.', updated)
+        self.assertEqual(self.hook('UserPromptSubmit', 'h', prompt=prompt), {})
+
+    def test_cache_failure_does_not_block_pending_failure_review(self):
+        observed = self.observe('a', 'tool-a', 'error[E0308]: mismatched types')
+        incident = re.search(r'[a-f0-9]{16}', json.dumps(observed))[0]
+        (self.root / 'Build/codex-learning/hook-context.sqlite3').mkdir()
+        message = json.dumps(self.hook('UserPromptSubmit', 'b', prompt='Keep working.'))
+        self.assertIn(incident, message)
+        self.assertEqual(self.hook('Stop', 'a', stop_hook_active=False)['decision'], 'block')
 
     def test_existing_store_gains_reviews_without_changing_lessons(self):
         note = self.observe('a', 'tool-a', 'error[E0308]: mismatched types')
