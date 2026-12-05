@@ -2826,6 +2826,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         Path::new("ValueParserRustFFI.h"),
     );
 
+    // WebContent startup only needs the thread count entry point.
+    let mut style_layout_pool_config = base_config.clone();
+    style_layout_pool_config.namespaces =
+        Some(vec!["Web".to_string(), "CSS".to_string(), "StyleEngineFFI".to_string()]);
+    style_layout_pool_config.sys_includes.clear();
+    style_layout_pool_config.includes.clear();
+    style_layout_pool_config.export.item_types = vec![cbindgen::ItemType::Functions];
+    generate_ffi_header_strict(
+        style_layout_pool_config,
+        &[manifest_dir.join("src/style_layout_pool.rs")],
+        &out_dir,
+        Path::new("StyleLayoutPoolRustFFI.h"),
+    );
+
     // StyleEngine header - namespace Web::CSS::StyleEngineFFI. The flat input transaction and the
     // engine lifecycle entry points; no string or owning pointer appears in this ABI.
     let mut style_engine_config = base_config.clone();

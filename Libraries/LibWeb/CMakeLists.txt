@@ -999,13 +999,18 @@ target_link_libraries(LibWeb PRIVATE LibCore LibCrypto LibHTTP LibGfx LibIPC Lib
 
 # The library's Rust code: the bindings crate, which depends on the LibJS runtime and on libweb_rust, so that one archive
 # holds all three and the runtime is in the process once. The runtime's features are LibJS's.
+# Keep the copy of libgfx_rust in this crate, which TestRustCrateCopies reaches by name.
+set(_libweb_rust_keep_symbols ladybird_gfx_register_rust_crate_copy)
+if (LINUX)
+    # WebContent references this entry point from outside LibWeb.
+    list(APPEND _libweb_rust_keep_symbols style_engine_cache_default_thread_count)
+endif()
 import_rust_crate(
     MANIFEST_PATH Bindings/Rust/Cargo.toml
     CRATE_NAME libweb_bindings_rust
     NO_DEFAULT_FEATURES
     FEATURES ${LIBJS_RUST_FEATURES}
-    # The copy of libgfx_rust in this crate, which TestRustCrateCopies reaches by name.
-    KEEP_SYMBOLS ladybird_gfx_register_rust_crate_copy
+    KEEP_SYMBOLS ${_libweb_rust_keep_symbols}
     # The bindings of the interfaces implemented in Rust, which generating the bindings writes and the crate includes.
     ENVIRONMENT "LIBWEB_RUST_BINDINGS=${CMAKE_CURRENT_BINARY_DIR}/Bindings/RustBindings.rs"
 )
@@ -1024,6 +1029,7 @@ sync_rust_crate_ffi_headers(
         ValueParserRustFFI.h
         ComputedValuesRustFFI.h
         StyleEngineRustFFI.h
+        StyleLayoutPoolRustFFI.h
         StyleEngineStateFactsGenerated.inc
         SelectorStateFactsGenerated.inc
         Layout/TreeBuilderRustFFI.h

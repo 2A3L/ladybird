@@ -28,6 +28,14 @@ pub(crate) fn default_thread_count() -> usize {
     })
 }
 
+/// Cache the automatic thread count while the renderer can still read its CPU quota.
+#[unsafe(no_mangle)]
+pub extern "C" fn style_engine_cache_default_thread_count() {
+    if threads_from_environment() == 0 {
+        default_thread_count();
+    }
+}
+
 /// The pool of threads style and layout passes run on besides the calling thread.
 pub(crate) enum StyleLayoutPool {
     /// The threads of the process, started with the owner of its render states, before any page can run script. How
