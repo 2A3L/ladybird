@@ -57,8 +57,9 @@ class LearningTest(unittest.TestCase):
         start = re.search(r'[a-f0-9]{16}', note)[0]
         self.assertIn('Rust E0308', note)
         self.assertEqual(self.observe('turn-a', 'tool-a', rust_failure.stderr), {})
-        self.assertEqual(self.hook('Stop', 'turn-a', stop_hook_active=False)['decision'], 'block')
+        self.assertEqual(self.hook('Stop', 'turn-a', stop_hook_active=False), {})
         self.assertEqual(self.hook('Stop', 'turn-a', stop_hook_active=True), {})
+        self.assertIn(start, json.dumps(self.hook('UserPromptSubmit', 'next-turn')))
         topic = 'rust-count-boundary'
         fields = ('Passing external counts to a usize parameter', 'Inspect the parameter type and convert the count explicitly.')
         rejected = self.verify(start, *compile_command, success=False)
@@ -274,7 +275,7 @@ class LearningTest(unittest.TestCase):
         (self.root / 'Build/codex-learning/hook-context.sqlite3').mkdir()
         message = json.dumps(self.hook('UserPromptSubmit', 'b', prompt='Keep working.'))
         self.assertIn(incident, message)
-        self.assertEqual(self.hook('Stop', 'a', stop_hook_active=False)['decision'], 'block')
+        self.assertEqual(self.hook('Stop', 'a', stop_hook_active=False), {})
 
     def test_listing_without_a_store_creates_no_state(self):
         self.root.chmod(0o500)

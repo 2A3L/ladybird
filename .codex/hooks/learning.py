@@ -134,18 +134,15 @@ def context(event, content):
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': content}}
 
 
-def pending_text(db, session, turn=None):
-    query = '''SELECT id, diagnostic FROM incidents WHERE session = ? AND disposition = 'pending' '''
-    if turn is None:
-        rows = db.execute(query + 'ORDER BY rowid DESC LIMIT 5', (session,))
-    else:
-        rows = db.execute(query + 'AND turn = ? ORDER BY rowid DESC LIMIT 5', (session, turn))
+def pending_text(db, session):
+    rows = db.execute("""SELECT id, diagnostic FROM incidents WHERE session = ? AND disposition = 'pending'
+                         ORDER BY rowid DESC LIMIT 5""", (session,))
     return ', '.join(f'{row["id"]} ({row["diagnostic"]})' for row in rows)
 
 
 def instructions(incidents):
     return (
-        f'Pending Ladybird failure review: {incidents}. From this worktree use {LEARNING_CLI}. '
+        f'Agent: review Ladybird failure {incidents} as part of the task. From this worktree use {LEARNING_CLI}. '
         'After identifying the cause, use check --incident <id> -- <relevant command> on the correction, '
         'then learn <id> <topic> "<when it applies>" "<prevention>". Use dismiss <id> for expected or one-off '
         'outcomes. Leave unverified failures pending.'
@@ -223,15 +220,9 @@ def hook(payload):
                                   (incident, session, turn, call, signal)).rowcount
         return context(event, instructions(f'{incident} ({signal})')) if inserted else {}
 
-    have_store = (STATE / 'learning.sqlite3').is_file()
-    if have_store and event == 'Stop' and isinstance(turn, str) and payload.get('stop_hook_active') is False:
-        with closing(database()) as db:
-            pending = pending_text(db, session, turn)
-        return {'decision': 'block', 'reason': instructions(pending)} if pending else {}
-
     if event in ('UserPromptSubmit', 'SessionStart'):
         blocks = [('guide', REVIEW_GUIDE, REVIEW_GUIDE)]
-        if have_store:
+        if (STATE / 'learning.sqlite3').is_file():
             with closing(database()) as db:
                 prompt = payload.get('prompt')
                 lessons = matching_lessons(db, prompt, minimum=2, limit=1) if isinstance(prompt, str) else []
