@@ -61,8 +61,10 @@ public:
 
     // The frames to ask the decoder for next, if any. The caller must ask for them.
     Optional<FrameRequest> take_frame_request(MonotonicTime now);
+    void discard_prefetched_frames();
+    bool has_pending_frames_to_discard() const { return m_discard_pending_frames_when_hidden; }
     // Returns whether any of the frames is one the image did not have.
-    bool receive_frames(Vector<NonnullRefPtr<Gfx::Bitmap>>);
+    bool receive_frames(Vector<NonnullRefPtr<Gfx::Bitmap>>, bool is_drawn);
     void decoding_failed();
     // The decoder this image's session was on is gone. The image keeps showing the frame it has.
     void lose_decoder();
@@ -105,6 +107,7 @@ private:
     Array<BufferSlot, BUFFER_POOL_SIZE> m_buffer_slots;
     u64 m_write_generation { 0 };
     bool m_request_in_flight { false };
+    bool m_discard_pending_frames_when_hidden { false };
     u32 m_requested_start_frame_index { 0 };
 
     // Until a frame arrives from the decoder, the display list's own frame 0 shows.

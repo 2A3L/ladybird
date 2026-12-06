@@ -129,6 +129,7 @@ public:
     void on_video_sink_ready(CompositorStateWebContentClient&, Media::VideoSinkHandle, NonnullRefPtr<Media::DisplayingVideoSink> const&);
     void add_animated_image(CompositorStateWebContentClient&, Compositing::ImageFrameResourceId, AnimatedImage::Description);
     void remove_animated_image(CompositorStateWebContentClient&, Compositing::ImageFrameResourceId);
+    void discard_hidden_animated_image_prefetch();
     void start_animated_image(CompositorStateWebContentClient&, Compositing::ImageFrameResourceId);
     void stop_animated_image(CompositorStateWebContentClient&, Compositing::ImageFrameResourceId);
     void animated_image_frames_decoded(CompositorStateWebContentClient&, i64 session_id, Vector<NonnullRefPtr<Gfx::Bitmap>>);
@@ -354,9 +355,18 @@ private:
     void update_unpainted_video_update_scheduling();
     HashMap<CompositorStateWebContentClient*, HashMap<Media::VideoSinkHandle, VideoSinkState>> m_video_sink_states;
 
+    struct AnimatedImageSession {
+        Compositing::ImageFrameResourceId resource_id;
+        AnimatedImage& image;
+    };
+    enum class AnimatedImageVisibility : u8 {
+        Unreferenced,
+        Hidden,
+        Visible,
+    };
     AnimatedImage* animated_image_mutable(CompositorStateWebContentClient&, Compositing::ImageFrameResourceId);
-    AnimatedImage* animated_image_with_session(CompositorStateWebContentClient&, i64 session_id);
-    bool animated_image_is_drawn(CompositorStateWebContentClient*, Compositing::ImageFrameResourceId);
+    Optional<AnimatedImageSession> animated_image_with_session(CompositorStateWebContentClient&, i64 session_id);
+    AnimatedImageVisibility animated_image_visibility(CompositorStateWebContentClient*, Compositing::ImageFrameResourceId);
     void show_animated_image_frame(CompositorStateWebContentClient*, Compositing::ImageFrameResourceId, Gfx::DecodedImageFrame const&);
     // A frame that names an animated image brings frame 0 with it, whichever frame the image is at.
     void show_animated_image_frames_in(PresentedContext&);

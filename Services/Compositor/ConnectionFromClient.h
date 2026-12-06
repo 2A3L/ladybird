@@ -45,6 +45,7 @@ private:
     virtual void set_context_presents_from_cpu_memory(Web::CompositorContextId, bool) override;
     virtual void set_context_scales_frames_to_fit(Web::CompositorContextId, bool) override;
     virtual void crash() override;
+    virtual void discard_hidden_animated_image_prefetch() override;
 
     ConnectionFromWebContent* web_content_connection(i32 web_content_connection_id);
 

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/Function.h>
 #include <AK/Noncopyable.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/Optional.h>
@@ -25,7 +26,7 @@ class WEBVIEW_API TabDiscarder {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    TabDiscarder();
+    explicit TabDiscarder(Function<void()> discard_hidden_animated_image_prefetch);
     ~TabDiscarder();
 
     // NB: Only a hidden tab may be discarded, so the tabs are checked only while there is one.
@@ -37,6 +38,7 @@ public:
 private:
     void check_tabs();
 
+    Function<void()> m_discard_hidden_animated_image_prefetch;
     NonnullRefPtr<Core::Timer> m_timer;
 };
 

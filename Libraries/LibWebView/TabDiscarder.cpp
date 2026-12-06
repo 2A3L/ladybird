@@ -30,8 +30,9 @@ Optional<AK::Duration> TabDiscarder::minimum_time_hidden_after_inactivity()
     return AK::Duration::from_seconds(static_cast<i64>(minutes) * 60);
 }
 
-TabDiscarder::TabDiscarder()
-    : m_timer(Core::Timer::create_repeating(check_interval, [this] { check_tabs(); }))
+TabDiscarder::TabDiscarder(Function<void()> discard_hidden_animated_image_prefetch)
+    : m_discard_hidden_animated_image_prefetch(move(discard_hidden_animated_image_prefetch))
+    , m_timer(Core::Timer::create_repeating(check_interval, [this] { check_tabs(); }))
 {
     VERIFY(!s_the);
     s_the = this;
@@ -70,6 +71,8 @@ void TabDiscarder::check_tabs()
     //     next check sees whether the system still needs more. The tab the user saw least recently goes first, but a
     //     tab whose processes all host other tabs too frees little, so one that lets a process exit goes before it.
     if (Core::Platform::system_memory_pressure() == Core::Platform::MemoryPressure::Critical) {
+        m_discard_hidden_animated_image_prefetch();
+
         ViewImplementation* least_recently_seen = nullptr;
         ViewImplementation* least_recently_seen_ending_a_process = nullptr;
         auto seen_less_recently = [](ViewImplementation& view, ViewImplementation* other) {

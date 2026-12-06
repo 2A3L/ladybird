@@ -5,6 +5,7 @@
  */
 
 #include <AK/Format.h>
+#include <AK/StdLibExtras.h>
 #include <Compositor/AnimatedImage.h>
 #include <LibGfx/Bitmap.h>
 
@@ -156,9 +157,19 @@ AnimatedImage::BufferSlot& AnimatedImage::evict_oldest_slot()
     return *oldest;
 }
 
-bool AnimatedImage::receive_frames(Vector<NonnullRefPtr<Gfx::Bitmap>> bitmaps)
+void AnimatedImage::discard_prefetched_frames()
+{
+    for (auto& slot : m_buffer_slots)
+        slot = {};
+    // Wait for the outstanding reply before asking for another batch.
+    m_discard_pending_frames_when_hidden = m_request_in_flight;
+}
+
+bool AnimatedImage::receive_frames(Vector<NonnullRefPtr<Gfx::Bitmap>> bitmaps, bool is_drawn)
 {
     m_request_in_flight = false;
+    if (exchange(m_discard_pending_frames_when_hidden, false) && !is_drawn)
+        return false;
 
     bool received_new_frame = false;
     for (u32 i = 0; i < bitmaps.size(); ++i) {
@@ -193,15 +204,15 @@ bool AnimatedImage::receive_frames(Vector<NonnullRefPtr<Gfx::Bitmap>> bitmaps)
 void AnimatedImage::decoding_failed()
 {
     m_request_in_flight = false;
+    m_discard_pending_frames_when_hidden = false;
 }
 
 void AnimatedImage::lose_decoder()
 {
     m_session_id = 0;
-    m_request_in_flight = false;
+    decoding_failed();
     stop();
-    for (auto& slot : m_buffer_slots)
-        slot = {};
+    discard_prefetched_frames();
 }
 
 }

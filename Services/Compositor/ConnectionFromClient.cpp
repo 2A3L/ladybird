@@ -151,6 +151,11 @@ void ConnectionFromClient::crash()
     VERIFY_NOT_REACHED();
 }
 
+void ConnectionFromClient::discard_hidden_animated_image_prefetch()
+{
+    m_compositor_state->discard_hidden_animated_image_prefetch();
+}
+
 ConnectionFromWebContent* ConnectionFromClient::web_content_connection(i32 web_content_connection_id)
 {
     auto it = m_web_content_connections.find(web_content_connection_id);

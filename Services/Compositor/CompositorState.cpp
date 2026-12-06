@@ -486,6 +486,16 @@ void CompositorState::remove_animated_image(CompositorStateWebContentClient& cli
         images->value.remove(id.value());
 }
 
+void CompositorState::discard_hidden_animated_image_prefetch()
+{
+    for (auto& [client, images] : m_animated_images) {
+        for (auto& [id, image] : images) {
+            if (animated_image_visibility(client, Compositing::ImageFrameResourceId { id }) == AnimatedImageVisibility::Hidden)
+                image->discard_prefetched_frames();
+        }
+    }
+}
+
 AnimatedImage* CompositorState::animated_image_mutable(CompositorStateWebContentClient& client, Compositing::ImageFrameResourceId id)
 {
     auto images = m_animated_images.find(&client);
@@ -500,16 +510,16 @@ AnimatedImage const* CompositorState::animated_image(CompositorStateWebContentCl
     return const_cast<CompositorState*>(this)->animated_image_mutable(client, id);
 }
 
-AnimatedImage* CompositorState::animated_image_with_session(CompositorStateWebContentClient& client, i64 session_id)
+Optional<CompositorState::AnimatedImageSession> CompositorState::animated_image_with_session(CompositorStateWebContentClient& client, i64 session_id)
 {
     auto images = m_animated_images.find(&client);
     if (images == m_animated_images.end())
-        return nullptr;
-    for (auto& image : images->value) {
-        if (image.value->session_id() == session_id)
-            return image.value.ptr();
+        return {};
+    for (auto& [id, image] : images->value) {
+        if (image->session_id() == session_id)
+            return AnimatedImageSession { Compositing::ImageFrameResourceId { id }, *image };
     }
-    return nullptr;
+    return {};
 }
 
 void CompositorState::start_animated_image(CompositorStateWebContentClient& client, Compositing::ImageFrameResourceId id)
@@ -528,15 +538,22 @@ void CompositorState::stop_animated_image(CompositorStateWebContentClient& clien
 
 void CompositorState::animated_image_frames_decoded(CompositorStateWebContentClient& client, i64 session_id, Vector<NonnullRefPtr<Gfx::Bitmap>> bitmaps)
 {
+    auto session = animated_image_with_session(client, session_id);
+    if (!session.has_value())
+        return;
+    auto& [id, image] = *session;
+    auto is_drawn = image.has_pending_frames_to_discard()
+        && animated_image_visibility(&client, id) == AnimatedImageVisibility::Visible;
+
     // NB: Frames that brought nothing new must wait for the next tick, or the same request would go out again at once.
-    if (auto* image = animated_image_with_session(client, session_id); image && image->receive_frames(move(bitmaps)))
+    if (image.receive_frames(move(bitmaps), is_drawn))
         update_animated_images();
 }
 
 void CompositorState::animated_image_decode_failed(CompositorStateWebContentClient& client, i64 session_id)
 {
-    if (auto* image = animated_image_with_session(client, session_id))
-        image->decoding_failed();
+    if (auto session = animated_image_with_session(client, session_id); session.has_value())
+        session->image.decoding_failed();
 }
 
 void CompositorState::animated_image_decoder_lost(CompositorStateWebContentClient& client)
@@ -547,13 +564,17 @@ void CompositorState::animated_image_decoder_lost(CompositorStateWebContentClien
     }
 }
 
-bool CompositorState::animated_image_is_drawn(CompositorStateWebContentClient* client, Compositing::ImageFrameResourceId id)
+CompositorState::AnimatedImageVisibility CompositorState::animated_image_visibility(CompositorStateWebContentClient* client, Compositing::ImageFrameResourceId id)
 {
+    auto visibility = AnimatedImageVisibility::Unreferenced;
     for (auto& [context_id, context] : m_presented_contexts) {
-        if (context->web_content_client.web_content_client_id() == client->web_content_client_id() && context->raster_targets.image_frames().contains(id) && m_core.context_is_effectively_visible(context_id))
-            return true;
+        if (context->web_content_client.web_content_client_id() != client->web_content_client_id() || !context->raster_targets.image_frames().contains(id))
+            continue;
+        if (m_core.context_is_effectively_visible(context_id))
+            return AnimatedImageVisibility::Visible;
+        visibility = AnimatedImageVisibility::Hidden;
     }
-    return false;
+    return visibility;
 }
 
 void CompositorState::show_animated_image_frame(CompositorStateWebContentClient* client, Compositing::ImageFrameResourceId id, Gfx::DecodedImageFrame const& frame)
@@ -598,7 +619,7 @@ void CompositorState::update_animated_images()
             auto& image = *image_entry.value;
 
             // An image nothing shows costs nothing. It finds its place by the clock once something shows it again.
-            if (!animated_image_is_drawn(client, id))
+            if (animated_image_visibility(client, id) != AnimatedImageVisibility::Visible)
                 continue;
 
             if (image.advance_to(now))
