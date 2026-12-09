@@ -203,7 +203,7 @@ describe("Array.prototype.sort", () => {
         Array.prototype.sort.call(obj);
     });
 
-    test("merges existing runs without sorting each run again", () => {
+    test("merges two disjoint runs with few additional comparisons", () => {
         const length = 257;
         const numbers = Array.from({ length }, (_, i) => (i + 173) % length);
         let calls = 0;
@@ -212,7 +212,44 @@ describe("Array.prototype.sort", () => {
             return a - b;
         });
         expect(numbers).toEqual(Array.from({ length }, (_, i) => i));
-        expect(calls).toBeLessThan(2 * length);
+        expect(calls).toBeLessThan(length + 32);
+    });
+
+    for (const [leftOffset, rightOffset, leftBoundary] of [[40, 0, 40], [0, 40, 41]]) {
+        test(`compares the end of the winning ${leftOffset === 0 ? "left" : "right"} run once`, () => {
+            const left = Array.from({ length: 64 }, (_, i) => ({ key: leftOffset + i, run: "left" }));
+            const right = Array.from({ length: 64 }, (_, i) => ({ key: rightOffset + i, run: "right" }));
+            const values = left.concat(right);
+            const expected = [];
+            for (let key = 0; key < 104; ++key) {
+                expected.push(...values.filter(item => item.key === key));
+            }
+
+            let boundaryCalls = 0;
+            values.sort((a, b) => {
+                if (a.run === "right" && a.key === 40 && b.run === "left" && b.key === leftBoundary) {
+                    ++boundaryCalls;
+                }
+                return a.key - b.key;
+            });
+            expect(values).toEqual(expected);
+            expect(boundaryCalls).toBe(1);
+        });
+    }
+
+    test("merges alternating short streaks without repeatedly starting searches", () => {
+        const width = 9;
+        const expected = Array.from({ length: 32 * width }, (_, i) => i);
+        const left = expected.filter(i => Math.floor(i / width) % 2 === 0);
+        const right = expected.filter(i => Math.floor(i / width) % 2 === 1);
+        const values = left.concat(right);
+        let calls = 0;
+        values.sort((a, b) => {
+            ++calls;
+            return a - b;
+        });
+        expect(values).toEqual(expected);
+        expect(calls).toBeLessThan(2 * values.length);
     });
 
     test("preserves equal values in a long descending input", () => {
