@@ -18,6 +18,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#include <LibCore/Platform/MemoryPressure.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
@@ -122,6 +123,7 @@ static constexpr size_t maximum_content_blocker_list_size = 64 * MiB;
 static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
 
 Application* Application::s_the = nullptr;
+RefPtr<Core::Timer> Application::s_spare_web_content_process_delay_timer;
 
 static constexpr double default_display_refresh_rate = 60.0;
 
@@ -227,6 +229,8 @@ OwnPtr<MediaSessionPlatformBackend> Application::create_media_session_platform_b
 
 Application::~Application()
 {
+    s_spare_web_content_process_delay_timer = nullptr;
+
 #if !defined(AK_OS_WINDOWS)
     // No event loop runs the handlers during teardown, so a signal from here on takes its default action again.
     for (auto handler : m_session_signal_handlers)
@@ -1180,34 +1184,44 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
         open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
 }
 
-ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Web::PageId initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
+ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(BrowsingSession& session, Optional<Web::PageId> initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt, Optional<Web::HTML::CrossProcessId> initial_document_state_id, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
 {
-    auto cross_process_id_allocator = allocate_cross_process_id_allocator();
-    auto root_navigable_id = navigable_to_adopt.has_value() ? *navigable_to_adopt : cross_process_id_allocator.allocate();
-    if (!initial_document_state_id.has_value())
-        initial_document_state_id = cross_process_id_allocator.allocate();
-    auto initial_document_id = cross_process_id_allocator.allocate();
+    Optional<Web::HTML::CrossProcessIdAllocator> cross_process_id_allocator;
+    Optional<WebContentClient::InitialPage> initial_page;
+    if (initial_page_id.has_value()) {
+        cross_process_id_allocator = allocate_cross_process_id_allocator();
+        auto root_navigable_id = navigable_to_adopt.has_value() ? *navigable_to_adopt : cross_process_id_allocator->allocate();
+        initial_page = WebContentClient::InitialPage { *initial_page_id, root_navigable_id };
+    }
 
-    auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
+    auto client = TRY(WebView::launch_web_content_process(session, initial_page));
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
     if (m_compositor_client)
         TRY(connect_web_content_to_compositor(*client));
 
-    // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
-    // stands in for the canonical current entry.
-    auto initial_history_entry = [&] {
-        if (canonical_initial_history_entry.has_value())
-            return canonical_initial_history_entry.release_value();
-        // The UI process determines the origin of the traversable's first document, which has no creator, before the
-        // process creates it.
-        auto entry = Web::HTML::create_initial_session_history_entry_descriptor(*initial_document_state_id, {}, {});
-        entry.document_state.origin = URL::Origin::create_opaque();
-        return entry;
-    }();
-    client->async_initialize(initial_page_id, move(remote_navigables), root_navigable_id, cross_process_id_allocator, initial_history_entry, initial_document_id, system_visibility_state);
+    // A process started solely for a SharedWorker has no page or traversable.
+    if (initial_page.has_value()) {
+        auto& allocator = *cross_process_id_allocator;
+        if (!initial_document_state_id.has_value())
+            initial_document_state_id = allocator.allocate();
+        auto initial_document_id = allocator.allocate();
 
-    if (!navigable_to_adopt.has_value())
-        client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id);
+        // A tab's first process creates its traversable from this entry. A process hosting a navigable of an existing tab
+        // stands in for the canonical current entry.
+        auto initial_history_entry = [&] {
+            if (canonical_initial_history_entry.has_value())
+                return canonical_initial_history_entry.release_value();
+            // The UI process determines the origin of the traversable's first document, which has no creator, before the
+            // process creates it.
+            auto entry = Web::HTML::create_initial_session_history_entry_descriptor(*initial_document_state_id, {}, {});
+            entry.document_state.origin = URL::Origin::create_opaque();
+            return entry;
+        }();
+        client->async_initialize(initial_page->id, move(remote_navigables), initial_page->root_navigable_id, allocator, initial_history_entry, initial_document_id, system_visibility_state);
+
+        if (!navigable_to_adopt.has_value())
+            client->set_initial_top_level_history_entry({}, move(initial_history_entry), initial_document_id);
+    }
 
     TRY(client->request_server_site_bindings().connect(session));
     client->async_set_site_compatibility_data(m_site_compatibility_data);
@@ -1593,6 +1607,14 @@ void Application::update_compositor_context_visibility(Web::CompositorContextId 
     m_compositor_client->async_set_context_visibility(context_id, context_visibility);
 }
 
+void Application::retire_hidden_software_frames(Vector<Web::CompositorContextId> context_ids)
+{
+    if (context_ids.is_empty() || !can_send_compositor_process_ipc(m_compositor_client))
+        return;
+    VERIFY(m_compositor_client);
+    m_compositor_client->async_retire_hidden_software_frames(move(context_ids));
+}
+
 Optional<Application::RemoteLayer> Application::create_remote_layer()
 {
     if (!m_compositor_presentation_client || !can_send_compositor_process_ipc(m_compositor_client))
@@ -1775,6 +1797,18 @@ bool Application::tabs_may_share_processes() const
         && tab_processes() != TabProcesses::PerTab;
 }
 
+void Application::delay_spare_web_content_process_for_session_restore()
+{
+    if (s_spare_web_content_process_delay_timer)
+        return;
+
+    // Let the restored foreground tabs start before allocating a process that may not be needed yet.
+    s_spare_web_content_process_delay_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(5), [this] {
+        launch_spare_web_content_process();
+    });
+    s_spare_web_content_process_delay_timer->start();
+}
+
 ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private)
 {
     if (m_spare_web_content_process && !m_spare_web_content_process->is_open())
@@ -1795,7 +1829,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPriv
 
 ErrorOr<NonnullRefPtr<WebContentClient>> Application::launch_web_content_process_without_page(BrowsingSession& session)
 {
-    return create_web_content_client(session, allocate_page_id());
+    return create_web_content_client(session, {});
 }
 
 ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_frame_web_content_process(IsPrivate is_private, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables, Web::HTML::CrossProcessId root_navigable_id, Web::HTML::SessionHistoryEntryDescriptor initial_history_entry, Web::HTML::VisibilityState system_visibility_state)
@@ -1811,6 +1845,9 @@ ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_fram
 
 void Application::launch_spare_web_content_process()
 {
+    if (s_spare_web_content_process_delay_timer && s_spare_web_content_process_delay_timer->is_active())
+        return;
+
     // Spare WebContent processes inherit the active WebDriver endpoint, but they are not part of the
     // session and can race browser shutdown while bootstrapping.
     if (browser_options().webdriver_browser_endpoint.has_value())
@@ -1830,6 +1867,13 @@ void Application::launch_spare_web_content_process()
     Core::deferred_invoke([this]() {
         m_has_queued_task_to_launch_spare_web_content_process = false;
 
+        if (m_event_loop->was_exit_requested())
+            return;
+
+        // Check while preparing the spare, outside the path that takes it to open a tab.
+        if (m_tab_discarder && Core::Platform::system_memory_pressure() == Core::Platform::MemoryPressure::Critical)
+            return;
+
         auto web_content_client = create_web_content_client(default_session(), allocate_page_id());
         if (web_content_client.is_error()) {
             dbgln("Unable to create spare web content client: {}", web_content_client.error());
@@ -1839,7 +1883,15 @@ void Application::launch_spare_web_content_process()
         m_spare_web_content_process = web_content_client.release_value();
         if (auto process = m_process_manager->find_child(m_spare_web_content_process->child_id()); process.has_value())
             process->set_title("(spare)"_utf16);
+        if (m_tab_discarder)
+            m_tab_discarder->schedule_check();
     });
+}
+
+void Application::close_spare_web_content_process()
+{
+    auto spare = m_spare_web_content_process.release_nonnull();
+    spare->close_server_if_unused();
 }
 
 // DevTools hears of every change to a jar, whoever made it. Each tab whose page keeps its storage in the changed

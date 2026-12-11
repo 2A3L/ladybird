@@ -192,6 +192,13 @@ void StorageJar::clone_from(StorageJar const& other)
     m_transient_storage = other.m_transient_storage;
 }
 
+void StorageJar::take_transient_storage_from(NonnullOwnPtr<StorageJar> snapshot)
+{
+    VERIFY(!m_persisted_storage.has_value());
+    VERIFY(!snapshot->m_persisted_storage.has_value());
+    m_transient_storage = move(snapshot->m_transient_storage);
+}
+
 Optional<Utf16String> StorageJar::TransientStorage::get_item(StorageLocation const& key)
 {
     auto bottle = m_bottles.get({ key.storage_endpoint, key.storage_key });

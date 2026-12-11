@@ -222,6 +222,7 @@ static void two_tabs_share_one_worker_that_outlives_the_tab_hosting_it(Browser& 
 {
     auto url = browser.server().url("127.0.0.1"sv, "/page?name=shared"sv);
     auto host_tab = browser.open(url);
+    EXPECT(host_tab->discarding_ends_a_process());
     auto other_tab = browser.open(url);
     auto host_pid = host_tab->web_content_pid();
     auto other_pid = other_tab->web_content_pid();
@@ -232,6 +233,8 @@ static void two_tabs_share_one_worker_that_outlives_the_tab_hosting_it(Browser& 
     EXPECT(!hosts_shared_worker(*other_tab));
     EXPECT_EQ(browser.worker_status_of(*host_tab).id, browser.worker_status_of(*other_tab).id);
     EXPECT_EQ(browser.worker_status_of(*other_tab).owners, 2u);
+    EXPECT(!host_tab->discarding_ends_a_process());
+    EXPECT(other_tab->discarding_ends_a_process());
 
     browser.close(move(host_tab));
     browser.expect_worker_answers(*other_tab);
@@ -301,6 +304,7 @@ static void extended_lifetime_outlives_the_last_tab(Browser& browser)
 {
     auto url = browser.server().url("127.0.0.1"sv, "/page?name=extended&extended"sv);
     auto first_tab = browser.open(url);
+    EXPECT(!first_tab->discarding_ends_a_process());
     auto host_pid = first_tab->web_content_pid();
     auto id = browser.worker_status_of(*first_tab).id;
     browser.close(move(first_tab));

@@ -55,6 +55,10 @@
 
 #include <LibIPC/SingleServer.h>
 
+#if defined(AK_OS_LINUX)
+#    include <sys/prctl.h>
+#endif
+
 #if !defined(AK_OS_WINDOWS)
 #    include <signal.h>
 static void crash_signal_handler(int signo)
@@ -341,6 +345,11 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
 
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
+#if defined(AK_OS_LINUX) && defined(PR_SET_THP_DISABLE)
+    // Use base pages for new renderer allocations where the kernel supports this policy.
+    (void)prctl(PR_SET_THP_DISABLE, 1ul, 0ul, 0ul, 0ul);
+#endif
+
     AK::set_rich_debug_enabled(true);
 
     install_crash_signal_handlers();

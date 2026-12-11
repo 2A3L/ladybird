@@ -61,6 +61,7 @@ private:
     virtual Messages::HubServer::CreateViewResponse create_view(Hub::NewViewRequest request) override;
     virtual Messages::HubServer::ViewDescriptionResponse view_description(u64 view_id) override;
     virtual void ui_did_start() override;
+    virtual void ui_will_restore_session() override;
     virtual void add_web_ui_page(String host, String title) override;
     virtual void send_web_ui_message(u64 web_ui_id, String name, JsonValue data) override;
     virtual Messages::HubServer::WebUiConsumeUserActivationResponse web_ui_consume_user_activation(u64 web_ui_id) override;
@@ -196,6 +197,8 @@ private:
     virtual void view_cut_selection(u64 view_id) override;
     virtual void view_paste(u64 view_id, Web::Clipboard::PasteMode) override;
     virtual void view_select_all(u64 view_id) override;
+    virtual Messages::HubServer::ViewKeepassContextResponse view_keepass_context(u64 view_id) override;
+    virtual void view_fill_keepass_credentials(u64 view_id, Web::HTML::CrossProcessId, String origin, Core::AnonymousBuffer) override;
     virtual void view_get_source(u64 view_id) override;
     virtual void view_traverse_the_history_by_delta(u64 view_id, i32 delta) override;
     virtual void view_translate_to(u64 view_id, String target_language) override;

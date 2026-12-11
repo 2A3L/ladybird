@@ -374,6 +374,23 @@ bool WorkerAgentManager::hosts_shared_worker(WebContentClient const& process) co
     });
 }
 
+bool WorkerAgentManager::has_shared_worker_that_would_outlive_tab(WebContentClient const& process, CanonicalTraversable const& tab) const
+{
+    return any_of(m_agents, [&](auto const& entry) {
+        auto const& agent = entry.value;
+        if (agent.client->host() != &process)
+            return false;
+        if (agent.extended_lifetime || agent.owners.is_empty())
+            return true;
+
+        // Only owners on pages of the discarded tab are removed as those pages close.
+        return any_of(agent.owners, [&](auto const& owner) {
+            auto const* page = owner.client ? owner.client->page(owner.page_id) : nullptr;
+            return !page || !page->has_traversable() || &page->traversable() != &tab;
+        });
+    });
+}
+
 void WorkerAgentManager::for_each_client_with_inside_settings(Function<IterationDecision(WebWorkerClient&, CanonicalWorkerEnvironmentSettingsObject const&)> const& callback)
 {
     auto clients = m_clients;
