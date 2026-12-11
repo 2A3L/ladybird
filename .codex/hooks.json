@@ -1,0 +1,51 @@
+{
+  "description": "Capture verified lessons from Ladybird development failures.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "^compact$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -c 'if IFS= read -r -d \"\" entry < <(git worktree list --porcelain -z 2>/dev/null); then hook=\"${entry#worktree }/.codex/hooks/learning.py\"; if [[ -f \"$hook\" ]]; then exec python3 \"$hook\"; fi; fi; echo {}'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
